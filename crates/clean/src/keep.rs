@@ -28,6 +28,10 @@ impl Keeps {
         Ok(Self { paths, file: Some(file) })
     }
 
+    pub fn paths(&self) -> &[PathBuf] {
+        &self.paths
+    }
+
     pub fn contains(&self, path: &Path) -> bool {
         self.paths.iter().any(|p| is_within(path, p) && is_within(p, path))
     }

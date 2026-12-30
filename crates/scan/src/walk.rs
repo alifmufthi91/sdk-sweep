@@ -5,6 +5,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 
 use serde::{Deserialize, Serialize};
 
+use crate::Options;
 use crate::report::{self, Item};
 use crate::rules::{Match, Rules};
 use crate::win;
@@ -168,17 +169,17 @@ pub(crate) fn clean_roots(roots: &[PathBuf]) -> Vec<PathBuf> {
 pub(crate) fn walk(
     rules: &Rules,
     roots: &[PathBuf],
-    include_windows: bool,
+    options: &Options,
     progress: &Progress,
 ) -> Option<Vec<Hit>> {
-    let mut skip = Vec::new();
+    let mut skip: Vec<String> = options.skip.iter().map(|s| lower(s)).collect();
     for root in roots {
         if let Some(drive) = root.ancestors().last() {
             skip.push(lower(&drive.join("$Recycle.Bin")));
             skip.push(lower(&drive.join("System Volume Information")));
         }
     }
-    if !include_windows && let Some(dir) = std::env::var_os("windir") {
+    if !options.include_windows && let Some(dir) = std::env::var_os("windir") {
         skip.push(lower(Path::new(&dir)));
     }
     let jobs: Vec<Job> = roots

@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 use serde::{Deserialize, Serialize};
 
 use crate::report::Item;
-use crate::walk::Progress;
+use crate::walk::{Progress, is_within};
 use crate::win;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -53,10 +53,10 @@ pub fn may_share(name: &str, folder: &Path) -> bool {
 
 /// Reads one folder without following links. `None` if cancelled.
 pub fn measure(folder: &Path, progress: &Progress) -> Option<Space> {
-    Some(look(folder, progress)?.0)
+    Some(look(folder, &[], progress)?.0)
 }
 
-fn look(folder: &Path, progress: &Progress) -> Option<(Space, Vec<Outside>)> {
+fn look(folder: &Path, skip: &[PathBuf], progress: &Progress) -> Option<(Space, Vec<Outside>)> {
     let mut space = Space { bytes: 0, freed: 0 };
     // For files with several names: how many were seen so far.
     let mut seen: HashMap<u64, Outside> = HashMap::new();
@@ -71,7 +71,9 @@ fn look(folder: &Path, progress: &Progress) -> Option<(Space, Vec<Outside>)> {
             }
             let path = dir.join(&entry.name);
             if entry.is_dir {
-                open.push(path);
+                if !skip.iter().any(|s| is_within(&path, s)) {
+                    open.push(path);
+                }
                 return;
             }
             match win::names_of(&path).filter(|n| entry.size > 0 && n.1 > 1) {
@@ -100,6 +102,7 @@ fn look(folder: &Path, progress: &Progress) -> Option<(Space, Vec<Outside>)> {
 /// Measures several folders at the same time, in the order given.
 fn look_at_all(
     folders: &[PathBuf],
+    skip: &[PathBuf],
     progress: &Progress,
 ) -> Option<Vec<(Space, Vec<Outside>)>> {
     let next = AtomicUsize::new(0);
@@ -111,7 +114,7 @@ fn look_at_all(
                 loop {
                     let at = next.fetch_add(1, Relaxed);
                     let Some(folder) = folders.get(at) else { break };
-                    let space = look(folder, progress);
+                    let space = look(folder, skip, progress);
                     results.lock().unwrap_or_else(|e| e.into_inner())[at] = space;
                 }
             });
@@ -154,18 +157,22 @@ pub fn shared_between(folders: &[PathBuf], progress: &Progress) -> Option<Vec<Sh
     if folders.len() < 2 {
         return Some(Vec::new());
     }
-    let looks = look_at_all(folders, progress)?;
+    let looks = look_at_all(folders, &[], progress)?;
     let looks: Vec<_> = folders.iter().zip(&looks).map(|(f, l)| (f.as_path(), &l.1)).collect();
     Some(find_shared(&looks))
 }
 
 /// Corrects the sizes of all items whose tools use hard links, and returns what they share.
 /// `None` if cancelled.
-pub(crate) fn correct(items: &mut [Item], progress: &Progress) -> Option<Vec<Shared>> {
+pub(crate) fn correct(
+    items: &mut [Item],
+    skip: &[PathBuf],
+    progress: &Progress,
+) -> Option<Vec<Shared>> {
     let sharing: Vec<usize> =
         (0..items.len()).filter(|i| may_share(&items[*i].name, &items[*i].path)).collect();
     let folders: Vec<PathBuf> = sharing.iter().map(|i| items[*i].path.clone()).collect();
-    let looks = look_at_all(&folders, progress)?;
+    let looks = look_at_all(&folders, skip, progress)?;
     for (i, (space, _)) in sharing.iter().zip(&looks) {
         (items[*i].bytes, items[*i].freed) = (space.bytes, space.freed);
     }

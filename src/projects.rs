@@ -2,6 +2,7 @@
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 use std::time::{Duration, SystemTime};
 
 use sweep_scan::Report;
@@ -10,12 +11,22 @@ use crate::data;
 
 /// Projects without a change for this long count as idle. They may still be in use:
 /// running a program doesn't change its files.
-pub const IDLE: Duration = Duration::from_secs(182 * 24 * 60 * 60);
+static IDLE_MONTHS: AtomicU32 = AtomicU32::new(6);
+
+/// Follows the settings.
+pub fn set_idle(months: u32) {
+    IDLE_MONTHS.store(months, Relaxed);
+}
+
+fn months(count: u32) -> Duration {
+    // An average month has 30.4 days.
+    Duration::from_secs(u64::from(count) * 2_629_746)
+}
 
 pub type Worked = HashMap<PathBuf, SystemTime>;
 
 pub fn idle(worked: SystemTime) -> bool {
-    worked.elapsed().is_ok_and(|age| age > IDLE)
+    worked.elapsed().is_ok_and(|age| age > months(IDLE_MONTHS.load(Relaxed)))
 }
 
 /// Looks at every project the report has dependencies of.
@@ -77,6 +88,6 @@ mod tests {
         fs::remove_dir_all(&root).unwrap();
         assert_eq!(empty, None);
         assert!(!idle(used.unwrap()));
-        assert!(idle(SystemTime::now() - IDLE - Duration::from_secs(60)));
+        assert!(idle(SystemTime::now() - months(6) - Duration::from_secs(60)));
     }
 }

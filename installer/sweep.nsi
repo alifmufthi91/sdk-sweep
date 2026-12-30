@@ -97,6 +97,7 @@ Section /o "un.Settings, Keep list and history" UNDATA
   Delete "$LOCALAPPDATA\${NAME}\keep.json"
   Delete "$LOCALAPPDATA\${NAME}\history.jsonl"
   Delete "$LOCALAPPDATA\${NAME}\last-scan.json"
+  Delete "$LOCALAPPDATA\${NAME}\licenses.txt"
   Delete "$LOCALAPPDATA\${NAME}\*.new"
   RMDir "$LOCALAPPDATA\${NAME}"
 SectionEnd

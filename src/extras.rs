@@ -5,7 +5,7 @@ use glassloom::gpui::{
     AnyElement, App, Context, Div, ScrollHandle, SharedString, Window, div, prelude::*, px, relative, rgb,
 };
 use sweep_clean::{
-    History, How, Installed, Outcome, Past, Run, Status, Uninstaller, can_restore, copy_refusal, history, local_time,
+    History, How, Installed, Outcome, Past, Run, Uninstaller, can_restore, copy_refusal, history, local_time,
     notes, restore, restore_blocked, uninstall, uninstallers,
 };
 use sweep_scan::{Item, size_label};
@@ -13,7 +13,7 @@ use sweep_scan::{Item, size_label};
 use crate::browse::empty;
 use crate::cleaning::{Screen, items};
 use crate::projects::idle;
-use crate::suggest::{Pick, freed, suggest};
+use crate::suggest::{Allowed, Pick, freed, suggest};
 use crate::tube::Part;
 use crate::ui::{
     self, Face, INK, Kind, LENS, LIGHT, MEDIUM, Press, Pressable, WARN, amount, button, dot, footer, glass, icon, line,
@@ -50,6 +50,13 @@ pub enum State {
 }
 
 impl Extra {
+    pub fn goal(&self) -> Option<usize> {
+        match self {
+            Self::Goal { goal, .. } => Some(*goal),
+            _ => None,
+        }
+    }
+
     /// Whether something is running that the screen has to wait for.
     pub fn busy(&self) -> bool {
         matches!(self, Self::Uninstall(Removal { state: State::Running, .. }))
@@ -60,6 +67,7 @@ impl Sweep {
     fn show(&mut self, extra: Extra, cx: &mut Context<Self>) {
         self.screen = Some(Screen::Extra(Box::new(extra)));
         self.unread = false;
+        self.section = None;
         self.scrolls.page = Default::default();
         self.scrolls.second = Default::default();
         cx.notify();
@@ -77,7 +85,7 @@ impl Sweep {
 
     pub fn set_goal(&mut self, goal: usize, cx: &mut Context<Self>) {
         let (Some(limits), Some(report)) = (self.limits(), &self.report) else { return };
-        let picks = suggest(report, &self.worked, &limits, GOALS[goal] * GB);
+        let picks = suggest(report, &self.worked, &limits, Allowed::by(&self.settings), GOALS[goal] * GB);
         self.show(Extra::Goal { goal, picks }, cx);
     }
 
@@ -165,6 +173,7 @@ impl Sweep {
             paths.extend(
                 items
                     .filter(|i| self.can_choose(i) && !self.chosen.contains(&i.path))
+                    .filter(|i| i.bytes >= self.settings.least())
                     .map(|i| i.path.clone()),
             );
             projects += usize::from(paths.len() > before);
@@ -216,7 +225,7 @@ impl Sweep {
         let mark = (wanted < able).then(|| (wanted as f32 / able as f32, format!("{} GB", GOALS[goal])));
         let tube = self.task_tube("goal", fit).draw(parts.collect(), able, None, mark, None);
         let text = if picks.is_empty() {
-            "Nothing suitable was found. Choose items yourself in Browse.".into()
+            "Nothing suitable was found. Choose items yourself in Browse.".to_string()
         } else if total < wanted {
             format!(
                 "Only {} can be suggested, {}. The rest needs your own choice.",
@@ -233,7 +242,6 @@ impl Sweep {
         let rows = found.iter().map(|(pick, item)| {
             let (name, detail) = data::names(item);
             let name = if detail.is_empty() { name } else { format!("{name}, {detail}") };
-            let safe = sweep_clean::status(item).0 == Status::Safe;
             div()
                 .h(px(56.))
                 .flex()
@@ -255,7 +263,7 @@ impl Sweep {
                         .flex_none()
                         .text_size(px(13.))
                         .text_color(mute())
-                        .child(if safe { "Deleted for good" } else { "To the Recycle Bin" }),
+                        .child(self.outlook(item).0),
                 )
                 .child(div().w(px(76.)).flex_none().flex().justify_end().child(size_label(pick.freed)))
         });
@@ -295,7 +303,15 @@ impl Sweep {
                 sheet(Face::Sheet, 28.)
                     .flex_1()
                     .mt(px(fit.pick(26., 20.)))
-                    .child(scroller("picks", &self.scrolls.page, div().px(px(24.)).py(px(4.)).children(rows))),
+                    .child(scroller(
+                        "picks",
+                        &self.scrolls.page,
+                        div().px(px(24.)).py(px(4.)).children(rows).when(picks.is_empty(), |d| {
+                            d.child(div().py(px(18.)).text_color(mute()).child(
+                                "There is nothing to suggest. You decide what Sweep may suggest under Settings, Cleaning.",
+                            ))
+                        }),
+                    )),
             )
             .child(footer(
                 text,

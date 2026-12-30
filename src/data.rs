@@ -2,7 +2,9 @@
 //! search and changes. No drawing and no file access except looking for `.git`.
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::RwLock;
 
+use serde::{Deserialize, Serialize};
 use sweep_clean::{HOLDS_PROJECTS, Keeps, Status, WHOLE_PROJECT};
 use sweep_scan::{Category, Item, Report, is_within, size_label};
 
@@ -50,12 +52,34 @@ pub fn status(item: &Item, keeps: &Keeps) -> (Status, String) {
     (status, why)
 }
 
+/// Folders that hold projects, and whether to look for projects elsewhere as well.
+static PLACES: RwLock<(Vec<PathBuf>, bool)> = RwLock::new((Vec::new(), true));
+
+/// Follows the settings.
+pub fn set_projects(folders: Vec<PathBuf>, guess: bool) {
+    *PLACES.write().unwrap_or_else(|e| e.into_inner()) = (folders, guess);
+}
+
 /// The top folder of the project an item belongs to. Only for project dependencies.
 pub fn project(item: &Item) -> Option<PathBuf> {
+    let places = PLACES.read().unwrap_or_else(|e| e.into_inner());
+    project_in(item, &places.0, places.1)
+}
+
+fn project_in(item: &Item, folders: &[PathBuf], guess: bool) -> Option<PathBuf> {
     if item.category != Category::ProjectDependencies {
         return None;
     }
     let parent = item.path.parent()?;
+    let around = folders.iter().filter(|f| is_within(parent, f));
+    if let Some(holder) = around.max_by_key(|f| f.components().count()) {
+        let depth = holder.components().count() + 1;
+        // Something directly in the folder belongs to none of the projects in it.
+        return (parent.components().count() >= depth).then(|| parent.components().take(depth).collect());
+    }
+    if !guess {
+        return None;
+    }
     // From the drive down to the item's parent.
     let mut above: Vec<&Path> = parent.ancestors().collect();
     above.reverse();
@@ -107,7 +131,7 @@ pub fn names(item: &Item) -> (String, String) {
     (owner, item.name.clone())
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Grouping {
     Category,
     Drive,
@@ -465,6 +489,18 @@ mod tests {
         assert_eq!(by(Grouping::Project), [PathBuf::from(r"C:\me\projects\shop")]);
         assert_eq!(by(Grouping::Drive), [PathBuf::from(r"C:\")]);
         assert_eq!(by(Grouping::Category).len(), 2);
+    }
+
+    #[test]
+    fn projects_are_where_the_user_says() {
+        let at = |path: &str| item("node_modules", Category::ProjectDependencies, 1, path);
+        let own = [PathBuf::from(r"D:\Work"), r"D:\Work\clients".into()];
+        let find = |path: &str, guess| project_in(&at(path), &own, guess);
+        assert_eq!(find(r"D:\work\shop\web\node_modules", false), Some(r"D:\work\shop".into()));
+        assert_eq!(find(r"D:\Work\clients\a\node_modules", true), Some(r"D:\Work\clients\a".into()));
+        assert_eq!(find(r"D:\Work\node_modules", true), None);
+        assert_eq!(find(r"C:\me\projects\x\node_modules", true), Some(r"C:\me\projects\x".into()));
+        assert_eq!(find(r"C:\me\projects\x\node_modules", false), None);
     }
 
     #[test]

@@ -28,7 +28,8 @@ The installer needs NSIS, either in PATH or the copy electron-builder keeps.
   glass tube, and the other files the pages.
 - `vendor/glassloom-gpui-desktop` is the published crate plus a few functions, listed in its
   README: an own theme for the app, and light inside rounded shapes.
-- `assets/make_icon.py` draws the icon. `assets/fonts` holds Geist with its license.
+- `assets/make_icon.py` draws the icon. `assets/make_licenses.py` collects the licenses that
+  About shows; run it after changing dependencies. `assets/fonts` holds Geist with its license.
 
 ## Design
 
@@ -39,4 +40,4 @@ Windows. In development builds, `SWEEP_SOLID=1` shows it without transparency.
 ## Files it keeps
 
 In `%LOCALAPPDATA%\Sweep` (or the folder in `SWEEP_DATA`): `last-scan.json`,
-`keep.json` and `history.jsonl`, the log of everything removed.
+`settings.json`, `keep.json` and `history.jsonl`, the log of everything removed.

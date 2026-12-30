@@ -205,7 +205,7 @@ impl Sweep {
             return (problem.clone(), true);
         }
         if let Err(e) = &self.keeps {
-            return (format!("Cleaning is off, because the Keep list can't be read: {e}"), true);
+            return (format!("Cleaning is off, because {e}"), true);
         }
         if let Some(running) = &self.running {
             let what = match &running.group {
@@ -342,6 +342,7 @@ impl Sweep {
     fn group_view(&self, fit: Fit, _: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let Some(group) = self.current_group() else { return Vec::new() };
         let count = group.items.len();
+        let shown = self.shown(group);
         let mut meta = format!("{}, {}", size_label(group.bytes), items(count));
         if let Some(change) = change_label(group.change) {
             meta += &format!(", {change} since the last scan");
@@ -351,7 +352,7 @@ impl Sweep {
             .iter()
             .flat_map(|r| group.items.iter().map(|i| &r.items[*i]))
             .filter(|i| self.can_choose(i) && !self.chosen.contains(&i.path))
-            .filter(|i| sweep_clean::status(i).0 == Status::Safe)
+            .filter(|i| sweep_clean::status(i).0 == Status::Safe && i.bytes >= self.settings.least())
             .map(|i| i.path.clone())
             .collect();
         let quick = (!safe.is_empty() && self.grouping != Grouping::Project).then(|| {
@@ -391,25 +392,30 @@ impl Sweep {
         let below = if self.chosen.is_empty() { 14. } else { CHOSEN };
         let body = if self.grouping == Grouping::Project {
             // Only a few items, and more about the project below them.
-            let rows = group.items.iter().filter_map(|i| self.item_row(*i, cx));
+            let rows = group.items[..shown].iter().filter_map(|i| self.item_row(*i, cx));
+            let rows: Vec<AnyElement> = rows.collect();
             let project = group.folders.first();
             let content = div()
                 .px(px(22.))
                 .pb(px(below))
                 .children(rows)
+                .children(self.small_row(group, shown, cx))
                 .children(project.map(|p| self.project_facts(p, group, cx)));
             scroller("project", &self.scrolls.details, content).into_any_element()
         } else {
             // Lines without content keep the last items from being covered.
-            let extra = if self.chosen.is_empty() { 0 } else { 2 };
+            let extra = if self.chosen.is_empty() { 0 } else { 2 } + usize::from(shown < count);
             let list = uniform_list(
                 "items",
-                count + extra,
+                shown + extra,
                 cx.processor(move |this, range: Range<usize>, _, cx| {
                     range
                         .map(|n| {
-                            let item = this.current_group().and_then(|g| g.items.get(n)).copied();
-                            let row = item.and_then(|i| this.item_row(i, cx));
+                            let row = this.current_group().and_then(|g| match g.items.get(n).copied() {
+                                Some(i) if n < shown => this.item_row(i, cx),
+                                _ if n == shown => this.small_row(g, shown, cx),
+                                _ => None,
+                            });
                             div().w_full().h(px(ITEM)).px(px(22.)).children(row)
                         })
                         .collect::<Vec<_>>()
@@ -421,13 +427,37 @@ impl Sweep {
         vec![head.into_any_element(), body]
     }
 
+    /// Says how many small items are hidden.
+    fn small_row(&self, group: &Group, shown: usize, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let hidden = group.items.get(shown..).filter(|h| !h.is_empty())?;
+        let report = self.report.as_ref()?;
+        let bytes = hidden.iter().map(|i| report.items[*i].bytes).sum();
+        let text = format!(
+            "{} under {} MB hidden, {}",
+            items(hidden.len()),
+            self.settings.small_mb,
+            size_label(bytes)
+        );
+        let (view, key) = (cx.weak_entity(), group.key.clone());
+        let show = ui::sized_button("show-small", Kind::Bare, "Show", 36., 13., 14., move |_, cx| {
+            let _ = view.update(cx, |this, cx| {
+                this.small_shown = Some(key.clone());
+                cx.notify();
+            });
+        });
+        let row = div().w_full().h(px(ITEM)).flex().items_center().gap(px(12.));
+        Some(row.child(short(text).flex_1().text_color(mute())).child(show).into_any_element())
+    }
+
     fn item_row(&self, i: usize, cx: &mut Context<Self>) -> Option<AnyElement> {
         let item = self.report.as_ref()?.items.get(i)?;
         let nothing = Keeps::default();
-        let status = data::status(item, self.keeps.as_ref().unwrap_or(&nothing)).0;
+        let keeps = self.keeps.as_ref().unwrap_or(&nothing);
+        let (status, kept) = (data::status(item, keeps).0, keeps.contains(&item.path));
         let (name, detail) = data::names(item);
         let detail = if detail.is_empty() { item.path.display().to_string() } else { detail };
         let mut tag = match self.grouping {
+            _ if kept => "Kept".to_string(),
             Grouping::Cleanup => item.category.label().to_string(),
             _ => status.label().to_string(),
         };
@@ -437,6 +467,7 @@ impl Sweep {
             None => {}
         }
         let mark = match status {
+            _ if kept => icon("keep", 20., mute()).into_any_element(),
             Status::Uninstall => icon("out", 20., mute()).into_any_element(),
             Status::Protected => icon("lock", 20., mute()).into_any_element(),
             _ => {
@@ -522,8 +553,11 @@ impl Sweep {
         let (title, detail) = data::names(item);
         let nothing = Keeps::default();
         let keeps = self.keeps.as_ref().unwrap_or(&nothing);
-        let (status, why) = data::status(item, keeps);
+        let (status, mut why) = data::status(item, keeps);
         let kept = keeps.contains(&item.path);
+        if kept {
+            why = "You keep this. Sweep never suggests or cleans it.".into();
+        }
         let view = cx.weak_entity();
         let back = move |_: &mut Window, cx: &mut App| {
             let _ = view.update(cx, |this, cx| {
@@ -551,8 +585,7 @@ impl Sweep {
 
         let mut facts = vec![("Location", ui::breakable(&item.path.display().to_string()))];
         if status.can_clean() {
-            let fate = if status == Status::Safe { "Deleted for good" } else { "Moved to the Recycle Bin" };
-            facts.push(("When cleaned", fate.into()));
+            facts.push(("When cleaned", self.outlook(item).0.into()));
         }
         match self.changes.as_ref().and_then(|c| c.of(item)) {
             Some(Change::New) => facts.push(("Last scan", "Not there yet".into())),
@@ -667,15 +700,15 @@ impl Sweep {
         } else if self.grouping == Grouping::Project && any {
             (
                 "No project dependencies".into(),
-                "Sweep found no node_modules, Python virtual envs or build output on this PC. Other kinds are under \
-                 Category.",
+                "Sweep found no node_modules, Python virtual envs or build output in the places it scans. Other kinds \
+                 are under Category.",
                 "Show all categories",
             )
         } else {
             (
                 "Nothing to clean".into(),
-                "Sweep found no SDKs, caches or project dependencies on this PC. They build up as you work, so scan \
-                 again another time.",
+                "Sweep found no SDKs, caches or project dependencies in the places it scans. They build up as you \
+                 work, so scan again another time.",
                 "Scan again",
             )
         };

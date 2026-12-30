@@ -192,7 +192,7 @@ fn a_partial_rescan_matches_a_full_one() {
     // Dart is inside Flutter, so Flutter has to be measured again as well.
     let folders = ["APP/node_modules", "gone/node_modules", "disk/ext4.vhdx", "flutter/bin/cache/dart-sdk"]
         .map(|p| f.0.join(p));
-    let part = rescan(&Rules::built_in(), &old, &folders, &Progress::default()).unwrap();
+    let part = rescan(&Rules::built_in(), &old, &folders, &Options::default(), &Progress::default()).unwrap();
     let list = |r: &Report| -> Vec<_> {
         let mut all: Vec<_> = r
             .items
@@ -207,7 +207,7 @@ fn a_partial_rescan_matches_a_full_one() {
 
     // A folder above the items also finds new ones, and the rest stays untouched.
     f.file("app/web/node_modules/a", 2 * MB).file("other/node_modules/b", MB);
-    let app = rescan(&Rules::built_in(), &part, &[f.0.join("app")], &Progress::default()).unwrap();
+    let app = rescan(&Rules::built_in(), &part, &[f.0.join("app")], &Options::default(), &Progress::default()).unwrap();
     assert_eq!(app.items.len(), part.items.len() + 1);
     let other = f.0.join("other");
     let size = |r: &Report| r.items.iter().find(|i| i.path.starts_with(&other)).unwrap().bytes;
@@ -222,7 +222,7 @@ fn a_rescan_stays_inside_the_scanned_folders() {
     let rules = Rules::built_in();
     let old = scan(&rules, &options, &Progress::default()).unwrap();
     f.file("work/b/node_modules/a", 2 * MB);
-    let again = |folder: PathBuf| rescan(&rules, &old, &[folder], &Progress::default()).unwrap();
+    let again = |folder: PathBuf| rescan(&rules, &old, &[folder], &Options::default(), &Progress::default()).unwrap();
     assert_eq!(again(f.0.clone()).items.len(), 2);
     assert_eq!(again(f.0.join("outside")).items.len(), 1);
 }
@@ -274,7 +274,7 @@ fn folders_that_share_files_free_more_together() {
     // Once the cache is gone, rescanning just that must correct the environment as well.
     fs::remove_dir_all(f.0.join("uv")).unwrap();
     let folders = [f.0.join(r"uv\cache")];
-    let after = rescan(&Rules::built_in(), &report, &folders, &Progress::default()).unwrap();
+    let after = rescan(&Rules::built_in(), &report, &folders, &Options::default(), &Progress::default()).unwrap();
     assert_eq!(mb(of(&after, a).freed), 6);
     assert_eq!(after.freed_by(|_| true), f.scan().freed_by(|_| true));
 }
@@ -305,4 +305,22 @@ fn folders_that_cannot_be_read_are_listed() {
     assert_eq!((report.unreadable, report.unread.len()), (1, 1));
     assert_eq!(report.unread[0].path, gone);
     assert!(report.unread[0].why.contains("gone"));
+}
+
+#[test]
+fn skipped_folders_are_never_looked_into() {
+    let f = Fixture::new();
+    f.file("app/node_modules/a", 2 * MB).text("app/package.json", "{}");
+    f.file("games/tool/node_modules/a", 3 * MB).text("games/tool/package.json", "{}");
+    f.file("app/node_modules/own/b", 5 * MB);
+    let skip = vec![f.0.join("GAMES"), f.0.join(r"app\node_modules\own")];
+    let options = Options { roots: vec![f.0.clone()], skip, ..Default::default() };
+    let progress = Progress::default();
+    let report = scan(&Rules::built_in(), &options, &progress).unwrap();
+    assert_eq!(report.items.len(), 1, "{:?}", names(&report));
+    assert_eq!(report.items[0].bytes, 2 * MB as u64);
+    assert_eq!(report.unreadable, 0);
+    // Scanning part of it again keeps to that as well.
+    let again = rescan(&Rules::built_in(), &report, std::slice::from_ref(&f.0), &options, &Progress::default()).unwrap();
+    assert_eq!((again.items.len(), again.items[0].bytes), (1, 2 * MB as u64));
 }

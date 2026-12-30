@@ -9,9 +9,7 @@ Most important first.
 
 ## Later
 
-- [ ] About page or panel
-- [ ] FAQ page or panel
-- [ ] A way to email issues with the app to the developer
+- [ ] Report a problem: designed in Claude Design, but how to send reports is still open
 - [ ] Find a way to update automatically through GitHub Releases, while the project stays closed source in a private repo
 
 ## Done
@@ -27,3 +25,4 @@ Most important first.
 - [x] Send screenshots of all screens to Claude Design (2026-12-30)
 - [x] New design from Claude Design, without settings (2026-12-30)
 - [x] Delete the demo folder (2026-12-30)
+- [x] Settings, Keep list, FAQ and About (2026-12-30)

@@ -9,6 +9,8 @@ mod data;
 mod extras;
 mod projects;
 mod scanning;
+mod settings;
+mod settings_page;
 mod store;
 mod suggest;
 mod tube;
@@ -32,6 +34,8 @@ use glassloom::{
 };
 use projects::Worked;
 use scanning::Running;
+use settings::{Settings, Startup};
+use settings_page::Section;
 use sweep_clean::Keeps;
 use sweep_scan::{Item, Options, Progress, Report, Rules, rescan, scan, size_label};
 use ui::{GROUND, INK, Motion, icon, press, white};
@@ -137,6 +141,20 @@ struct Sweep {
     current: HashMap<Grouping, String>,
     /// The item whose details are shown.
     selected: Option<PathBuf>,
+    /// The group whose small items are shown although they are hidden otherwise.
+    small_shown: Option<String>,
+
+    settings: Settings,
+    /// The part of the settings that is shown, or `None` if they are closed.
+    section: Option<Section>,
+    /// The open question in the FAQ.
+    question: Option<usize>,
+    /// What was copied last in the settings.
+    copied: Option<&'static str>,
+    /// Something about the settings that went wrong.
+    settings_problem: Option<String>,
+    /// The settings now include places the last scan left out.
+    stale: bool,
 }
 
 impl Sweep {
@@ -180,6 +198,9 @@ impl Sweep {
             cx.notify();
         })
         .detach();
+        let loaded = store::folder().map_or(Ok(Settings::default()), |f| Settings::load(&f));
+        let settings = loaded.clone().unwrap_or_default();
+        settings_page::follow(&settings);
         let mut this = Self {
             focus,
             search,
@@ -193,31 +214,50 @@ impl Sweep {
             watching: false,
             problem: None,
             keeps: match store::folder() {
-                Some(folder) => Keeps::load(folder.join("keep.json")).map_err(|e| e.to_string()),
-                None => Err("there is no folder for it".into()),
+                // Without the settings, nobody knows which folders have to be left alone.
+                _ if loaded.is_err() => Err(format!("the settings can't be read: {}", loaded.unwrap_err())),
+                Some(folder) => Keeps::load(folder.join("keep.json"))
+                    .map_err(|e| format!("the Keep list can't be read: {e}")),
+                None => Err("there is no folder for the Keep list".into()),
             },
             chosen: HashSet::new(),
             screen: None,
             unread: false,
             worked: Worked::new(),
             closing: false,
-            grouping: Grouping::Category,
+            grouping: settings.view,
             query: String::new(),
             drive: None,
             space: HashMap::new(),
             groups: Vec::new(),
             current: HashMap::new(),
             selected: None,
+            small_shown: None,
+            settings,
+            section: None,
+            question: Some(0),
+            copied: None,
+            settings_problem: None,
+            stale: false,
         };
         if this.only.is_empty()
             && let Some(saved) = store::folder().and_then(|f| store::load(&f))
         {
-            this.report = Some(saved.report);
+            let mut report = saved.report;
+            this.narrow(&mut report);
+            this.report = Some(report);
             this.scanned = Some(saved.scanned);
             this.worked = saved.worked;
             this.regroup();
-            // Shows the last result and what changed since as soon as that is known.
-            this.start_scan(None, cx);
+            const DAY: Duration = Duration::from_secs(24 * 60 * 60);
+            // The last result stays on screen until the new one is there.
+            if match this.settings.startup {
+                Startup::Always => true,
+                Startup::Daily => saved.scanned.elapsed().is_ok_and(|age| age > DAY),
+                Startup::Ask => false,
+            } {
+                this.start_scan(None, cx);
+            }
         }
         this
     }
@@ -230,16 +270,24 @@ impl Sweep {
             return;
         }
         self.problem = None;
+        let Some(roots) = self.roots() else {
+            self.problem = Some("None of the drives that are on in the settings is there.".into());
+            self.watching = false;
+            cx.notify();
+            return;
+        };
         let progress = Arc::new(Progress::default());
         self.running = Some(Running::new(progress.clone(), part.as_ref().map(|p| p.0.clone())));
         let (send, receive) = channel();
         let whole = part.is_none();
-        let options = Options { roots: self.only.clone(), ..Default::default() };
+        let options = Options { roots, skip: self.settings.skip.clone(), ..Default::default() };
+        // A scan of more or fewer places says nothing about what changed.
+        let widened = whole && std::mem::take(&mut self.stale);
         let old = self.report.clone();
         let work = move || {
             let rules = Rules::built_in();
             let result = match (part, old) {
-                (Some((_, folders)), Some(old)) => rescan(&rules, &old, &folders, &progress),
+                (Some((_, folders)), Some(old)) => rescan(&rules, &old, &folders, &options, &progress),
                 _ => scan(&rules, &options, &progress),
             };
             let result = result.map(|report| {
@@ -275,7 +323,13 @@ impl Sweep {
                         running.looked = Some(Instant::now());
                     }
                     match result {
-                        Ok(result) => this.finish_scan(result, whole),
+                        Ok(result) => {
+                            let done = result.is_some();
+                            this.finish_scan(result, whole, widened);
+                            if done && this.section.is_none() {
+                                this.scan_if_stale(cx);
+                            }
+                        }
                         Err(TryRecvError::Empty) => {}
                         Err(TryRecvError::Disconnected) => {
                             this.running = None;
@@ -294,16 +348,22 @@ impl Sweep {
         cx.notify();
     }
 
-    fn finish_scan(&mut self, result: Option<(Report, Worked)>, whole: bool) {
+    fn finish_scan(&mut self, result: Option<(Report, Worked)>, whole: bool, widened: bool) {
         self.running = None;
         self.watching = false;
         // Nothing comes back from a cancelled scan, so the previous result stays.
-        let Some((report, worked)) = result else { return };
+        let Some((mut report, worked)) = result else {
+            self.stale |= widened;
+            return;
+        };
+        // The settings may have changed in the meantime.
+        self.narrow(&mut report);
         self.worked = worked;
         if whole {
             self.scanned = Some(SystemTime::now());
         }
-        self.changes = self.report.as_ref().map(|old| Changes::between(old, &report));
+        let old = self.report.as_ref().filter(|_| !widened);
+        self.changes = old.map(|old| Changes::between(old, &report));
         if self.only.is_empty()
             && let (Some(folder), Some(scanned)) = (store::folder(), self.scanned)
             && let Err(e) = store::save(&folder, scanned, &report, &self.worked)
@@ -375,6 +435,16 @@ impl Sweep {
         self.scrolls = Scrolls::default();
     }
 
+    /// How many items of a group are shown. The others are at its end and too small.
+    fn shown(&self, group: &Group) -> usize {
+        let Some(report) = &self.report else { return 0 };
+        if !self.query.is_empty() || self.small_shown.as_ref() == Some(&group.key) {
+            return group.items.len();
+        }
+        let least = self.settings.least();
+        group.items.iter().take_while(|i| report.items[**i].bytes >= least).count()
+    }
+
     fn group_by(&mut self, grouping: Grouping, cx: &mut Context<Self>) {
         self.grouping = grouping;
         self.selected = None;
@@ -429,8 +499,9 @@ impl Sweep {
 
     fn key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let key = event.keystroke.key.as_str();
-        let browsing = self.screen.is_none() && !self.unread && !self.watching && self.report.is_some();
+        let browsing = self.section.is_none() && self.screen.is_none() && !self.unread && !self.watching && self.report.is_some();
         match key {
+            "escape" if self.section.is_some() => self.close_settings(cx),
             "escape" if self.unread => {
                 self.unread = false;
                 cx.notify();
@@ -497,11 +568,15 @@ impl Sweep {
         };
         let view = cx.weak_entity();
         let past = move |_: &mut Window, cx: &mut App| drop(view.update(cx, Self::show_history));
-        let history = press(
-            "history",
+        let settings = {
+            let view = cx.weak_entity();
+            move |_: &mut Window, cx: &mut App| drop(view.update(cx, Self::open_settings))
+        };
+        let round = |id: &'static str, act: ui::Pressed| press(
+            id,
             16.,
             |d| {
-                d.group("history")
+                d.group(id)
                     .occlude()
                     .w(px(40.))
                     .h(px(32.))
@@ -511,10 +586,11 @@ impl Sweep {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .child(icon("history", 18., ink))
+                    .child(icon(id, 18., ink))
             },
-            past,
+            act,
         );
+        let (settings, history) = (round("settings", Box::new(settings)), round("history", Box::new(past)));
         div()
             .relative()
             .flex_none()
@@ -541,6 +617,7 @@ impl Sweep {
                     )
                     .child(div().font_weight(ui::MEDIUM).text_color(ink).child("Sweep")),
             )
+            .child(settings.enabled(!busy || self.report.is_none() && !self.watching).tip("Settings"))
             .child(history.enabled(!busy).tip("History"))
             .child(div().w(px(1.)).h(px(16.)).mx(px(7.)).bg(white(0.18)))
             .child(control(WindowControlArea::Min, "minimize", 0))
@@ -557,6 +634,9 @@ impl Sweep {
         if self.watching && self.running.is_some() {
             return self.scan_page(fit, cx);
         }
+        if let Some(section) = self.section {
+            return self.settings_page(section, fit, cx);
+        }
         if let Some(page) = self.cleaning_page(fit, cx) {
             return page;
         }
@@ -567,7 +647,13 @@ impl Sweep {
     }
 
     fn dialog(&mut self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if self.unread { Some(self.unread_dialog(window, cx)) } else { self.cleaning_dialog(window, cx) }
+        if self.section.is_some() || self.watching {
+            None
+        } else if self.unread {
+            Some(self.unread_dialog(window, cx))
+        } else {
+            self.cleaning_dialog(window, cx)
+        }
     }
 }
 

@@ -820,3 +820,58 @@ fn folders_that_are_no_single_project_are_refused() {
     assert!(blocked(&review_of(&d, &folder)).contains("virtual disk"));
     d.precious_is_safe();
 }
+
+#[test]
+fn caches_can_go_to_the_recycle_bin_instead() {
+    let mut d = Dummy::new();
+    d.gradle_cache().rust();
+    let methods = |d: &Dummy| -> Vec<(String, bool)> {
+        let review = d.review();
+        let recycled = |e: &sweep_clean::Entry| matches!(e.method(), Method::Recycle);
+        review.entries().iter().map(|e| (e.item().name.clone(), recycled(e))).collect()
+    };
+    assert!(methods(&d).iter().all(|m| !m.1), "{:?}", methods(&d));
+    d.limits.caches_to_bin = true;
+    // Build output isn't a cache, so it is still deleted.
+    for (name, recycled) in methods(&d) {
+        assert_eq!(recycled, name == "Gradle cache", "{name}");
+    }
+    let done = d.clean(d.review());
+    let bin = done.iter().find_map(|o| match &o.1 {
+        Outcome::Recycled { place, .. } => Some(place.clone()),
+        _ => None,
+    });
+    let bin = bin.expect("the cache is in the bin");
+    assert!(bin.join(r"modules-2\a").exists() && !d.path(".gradle/caches").exists());
+    empty_from_bin(&bin);
+    d.precious_is_safe();
+}
+
+#[test]
+fn skipped_folders_stay_with_everything_around_them() {
+    let mut d = Dummy::new();
+    d.gradle_cache().packages();
+    let review = d.review();
+    assert!(review.entries().iter().all(|e| !e.blocked()));
+    // Ruled out after the review, which is checked again right before the removal.
+    d.limits.skip = vec![d.path(".gradle/caches/deep"), d.path("APP")];
+    let done = d.clean(review);
+    assert_eq!(done.len(), 2);
+    for (path, outcome) in &done {
+        assert!(matches!(outcome, Outcome::Skipped { why } if why.contains("skip")), "{outcome:?}");
+        assert!(path.exists());
+    }
+    assert!(d.review().entries().iter().all(|e| e.blocked()));
+}
+
+#[test]
+fn a_folder_of_projects_is_never_deleted_as_one() {
+    let mut d = Dummy::new();
+    let folder = project(&d);
+    let holder = d.path("work");
+    d.file("work/package.json", 2);
+    assert!(!review_of(&d, &holder).entries()[0].blocked());
+    d.limits.holds_projects = vec![holder.clone()];
+    assert!(blocked(&review_of(&d, &holder)).contains("several projects"));
+    assert!(!review_of(&d, &folder).entries()[0].blocked());
+}

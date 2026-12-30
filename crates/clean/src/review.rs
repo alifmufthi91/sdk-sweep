@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::time::{Duration, SystemTime};
 
 use sweep_scan::{
-    Item, Options, Progress as ScanProgress, Rules, Shared, is_within, may_share, measure, scan,
+    Category, Item, Options, Progress as ScanProgress, Rules, Shared, is_within, may_share, measure, scan,
     shared_between, together,
 };
 
@@ -25,6 +25,12 @@ pub struct Limits {
     pub keeps: Keeps,
     /// If not empty, nothing outside these folders is ever cleaned.
     pub only: Vec<PathBuf>,
+    /// Folders the user wants to be left alone. Nothing in or around them is cleaned.
+    pub skip: Vec<PathBuf>,
+    /// Folders that hold projects and are none themselves, besides `HOLDS_PROJECTS`.
+    pub holds_projects: Vec<PathBuf>,
+    /// Moves caches to the Recycle Bin that would be deleted for good otherwise.
+    pub caches_to_bin: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -179,6 +185,9 @@ pub(crate) fn out_of_bounds(item: &Item, limits: &Limits) -> Option<String> {
     if limits.keeps.protects(&item.path) {
         return Some("You marked it, or something in it, as Keep.".into());
     }
+    if limits.skip.iter().any(|s| is_within(&item.path, s) || is_within(s, &item.path)) {
+        return Some("It is in, or around, a folder that Sweep should skip.".into());
+    }
     if !limits.only.is_empty() && !limits.only.iter().any(|o| is_within(&item.path, o)) {
         return Some("It is outside the folders Sweep was started with.".into());
     }
@@ -243,7 +252,7 @@ pub(crate) fn examine(
         let space = measure(&item.path, &ScanProgress::default())?;
         return Some(Ok((Seen { facts, id, bytes: space.bytes, freed: space.freed }, entries)));
     }
-    let options = Options { roots: vec![item.path.clone()], include_windows: false };
+    let options = Options { roots: vec![item.path.clone()], ..Default::default() };
     let again = scan(rules, &options, &ScanProgress::default())?;
     let Some(found) = again.items.into_iter().find(|i| {
         i.path == item.path && i.name == item.name && i.category == item.category
@@ -318,7 +327,8 @@ pub(crate) fn review_with(
                 if facts.online > 0 {
                     entry.warnings.push("Has files that are only online, and deletes them there".into());
                 }
-                entry.method = if kind == Kind::Cleanable && confirmed(item, &names) {
+                let to_bin = limits.caches_to_bin && item.category == Category::PackageCache;
+                entry.method = if kind == Kind::Cleanable && !to_bin && confirmed(item, &names) {
                     tools::command(item).map_or(Method::Delete, Method::Command)
                 } else {
                     let drive = win::drive_of(&item.path).unwrap_or_default();

@@ -7,6 +7,7 @@
 //! - Each folder is checked again right before it is removed. If it changed since
 //!   the review, is another folder by now, or is in use, it is left alone.
 //! - Links are never followed.
+//! - Folders the user told Sweep to skip stay, and so does anything that holds one.
 //! - The tool a cache belongs to cleans it, if that tool is installed.
 //! - Only caches that are recreated by themselves are deleted for good. Anything else
 //!   goes to the Recycle Bin, or stays if it doesn't fit and permanent deletion

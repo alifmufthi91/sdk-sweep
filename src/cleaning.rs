@@ -114,8 +114,21 @@ impl Sweep {
         cx.notify();
     }
 
+    /// What cleaning an item will do, as far as that shows before the review.
+    pub fn outlook(&self, item: &Item) -> (&'static str, bool) {
+        let to_bin = self.settings.caches_to_bin && item.category == Category::PackageCache;
+        let good = status(item).0 == Status::Safe && !to_bin;
+        (if good { "Deleted for good" } else { "To the Recycle Bin" }, good)
+    }
+
     pub fn limits(&self) -> Option<Limits> {
-        Some(Limits { keeps: self.keeps.as_ref().ok()?.clone(), only: self.only.clone() })
+        Some(Limits {
+            keeps: self.keeps.as_ref().ok()?.clone(),
+            only: self.only.clone(),
+            skip: self.settings.skip.clone(),
+            holds_projects: self.settings.projects.clone(),
+            caches_to_bin: self.settings.caches_to_bin,
+        })
     }
 
     pub fn start_review(&mut self, cx: &mut Context<Self>) {

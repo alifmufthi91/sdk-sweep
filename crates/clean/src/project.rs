@@ -44,7 +44,8 @@ pub fn project_refusal(project: &Path, limits: &Limits) -> Option<String> {
         return Some("It holds your personal folders.".into());
     }
     let name = project.file_name().unwrap_or_default().to_string_lossy().to_lowercase();
-    if HOLDS_PROJECTS.contains(&name.as_str()) {
+    let holds_some = limits.holds_projects.iter().any(|h| is_within(h, project));
+    if holds_some || HOLDS_PROJECTS.contains(&name.as_str()) {
         return Some("It holds several projects.".into());
     }
     let below = std::fs::read_dir(project).into_iter().flatten().flatten();

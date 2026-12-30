@@ -16,6 +16,7 @@ pub use links::{Shared, Space, may_share, measure, shared_between, together};
 pub use report::{Category, Item, Report, Total, size_label};
 pub use rules::{Rules, RulesError};
 pub use walk::{Progress, Unread, is_within};
+pub use win::fixed_drives;
 
 use std::path::{Path, PathBuf};
 use std::time::Instant;
@@ -24,6 +25,8 @@ use std::time::Instant;
 pub struct Options {
     /// Folders to scan. Empty means every fixed drive.
     pub roots: Vec<PathBuf>,
+    /// Never looked into, and left out of the size of folders around them.
+    pub skip: Vec<PathBuf>,
     /// The Windows folder is skipped unless this is set.
     pub include_windows: bool,
 }
@@ -38,21 +41,22 @@ pub fn scan(rules: &Rules, options: &Options, progress: &Progress) -> Option<Rep
     } else {
         walk::clean_roots(&options.roots)
     };
-    let hits = walk::walk(rules, &roots, options.include_windows, progress)?;
+    let hits = walk::walk(rules, &roots, options, progress)?;
     let mut items = report::build(rules, hits, true);
-    let shared = links::correct(&mut items, progress)?;
+    let shared = links::correct(&mut items, &options.skip, progress)?;
     report::sort(&mut items);
     Some(Report::new(items, roots, progress, start.elapsed(), shared))
 }
 
 /// Scans only `folders` again and returns `old` with everything in them replaced.
 /// A folder inside a listed item rescans that whole item, so its size stays right.
-/// Never looks outside the folders `old` covered.
+/// Never looks outside the folders `old` covered. Only `skip` is used of the options.
 /// Blocks and can be cancelled like [`scan`].
 pub fn rescan(
     rules: &Rules,
     old: &Report,
     folders: &[PathBuf],
+    options: &Options,
     progress: &Progress,
 ) -> Option<Report> {
     let start = Instant::now();
@@ -73,7 +77,7 @@ pub fn rescan(
         old.items.iter().cloned().partition(|i| replaced(&i.path));
 
     let roots: Vec<PathBuf> = targets.iter().filter(|t| t.is_dir()).cloned().collect();
-    let found = report::build(rules, walk::walk(rules, &roots, false, progress)?, true);
+    let found = report::build(rules, walk::walk(rules, &roots, options, progress)?, true);
     // Whatever shares files with these frees more or less now, even if it wasn't scanned.
     let sharing = found.iter().any(|i| links::may_share(&i.name, &i.path))
         || before.iter().any(|i| i.freed < i.bytes)
@@ -85,7 +89,7 @@ pub fn rescan(
         Some(Item { bytes: info.len(), freed: info.len(), ..i })
     }));
     let shared =
-        if sharing { links::correct(&mut items, progress)? } else { old.shared.clone() };
+        if sharing { links::correct(&mut items, &options.skip, progress)? } else { old.shared.clone() };
     report::sort(&mut items);
     Some(Report { items, shared, took: start.elapsed(), ..old.clone() })
 }

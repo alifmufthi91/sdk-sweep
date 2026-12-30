@@ -298,7 +298,10 @@ pub fn tight(text: &str, size: f32, weight: FontWeight, spacing: f32) -> Tight {
 
 impl RenderOnce for Tight {
     fn render(self, window: &mut Window, _: &mut App) -> impl IntoElement {
-        let font = Font { weight: self.weight, ..font() };
+        // Letters that are joined, such as "tt", have only one place between them.
+        let features = [("tnum", 1), ("liga", 0), ("calt", 0)];
+        let features = features.map(|(name, on)| (name.to_string(), on)).to_vec();
+        let font = Font { weight: self.weight, features: FontFeatures(features.into()), ..font() };
         let run = TextRun {
             len: self.text.len(),
             font,
@@ -400,6 +403,10 @@ icons! {
     "search", "18", "1.6", r#"<circle cx="8" cy="8" r="5.2"/><path d="M12 12l3.6 3.6"/>"#;
     "refresh", "18", "1.6", r#"<path d="M14.8 9a5.8 5.8 0 1 1-1.7-4.1l1.7 1.7"/><path d="M14.8 3.2v3.4h-3.4"/>"#;
     "history", "20", "1.6", r#"<path d="M3.2 10a6.8 6.8 0 1 0 2.1-4.9L3.2 7"/><path d="M3.2 3.4V7h3.6"/><path d="M10 6.4V10l2.6 1.6"/>"#;
+    "settings", "20", "1.6", r#"<path d="M3 6.5h7.5M15.5 6.5H17M3 13.5h1.5M9.5 13.5H17"/><circle cx="13" cy="6.5" r="2.3"/><circle cx="7" cy="13.5" r="2.3"/>"#;
+    "keep", "20", "1.6", r#"<path d="M6 4h8v12l-4-3-4 3z"/>"#;
+    "down", "14", "1.6", r#"<path d="M2.5 5L7 9.5 11.5 5"/>"#;
+    "up", "14", "1.6", r#"<path d="M2.5 9L7 4.5 11.5 9"/>"#;
     "minimize", "12", "1.2", r#"<path d="M1.5 6h9"/>"#;
     "maximize", "12", "1.2", r#"<rect x="1.6" y="1.6" width="8.8" height="8.8" rx="2"/>"#;
     "restore", "12", "1.2", r#"<rect x="1.2" y="3.4" width="7.4" height="7.4" rx="1.8"/><path d="M3.8 1.2h4.8a2.2 2.2 0 0 1 2.2 2.2v4.8"/>"#;
@@ -484,7 +491,7 @@ pub fn behind<T>(yes: bool, draw: impl FnOnce() -> T) -> T {
 }
 
 pub type Pressable = Stateful<Div>;
-type Pressed = Box<dyn Fn(&mut Window, &mut App)>;
+pub type Pressed = Box<dyn Fn(&mut Window, &mut App)>;
 
 /// Anything that can be clicked or reached and pressed with the keyboard.
 #[derive(IntoElement)]
@@ -704,6 +711,68 @@ pub fn tick(
         },
         pressed,
     )
+}
+
+/// Something that is on or off. `at` is where its knob is, from 0 to 1.
+pub fn switch(
+    id: impl Into<ElementId>,
+    on: bool,
+    at: f32,
+    pressed: impl Fn(&mut Window, &mut App) + 'static,
+) -> Press {
+    let (back, edge, knob) = match on {
+        true => (rgb(INK).into(), rgb(INK), rgb(GROUND)),
+        false => (white(0.06), mute(), mute()),
+    };
+    press(
+        id,
+        13.,
+        |d| {
+            d.flex_none().w(px(44.)).h(px(26.)).rounded(px(13.)).bg(back).border(px(1.5)).border_color(edge).child(
+                div().absolute().top(px(3.5)).left(px(3. + 18. * at)).size(px(16.)).rounded(px(8.)).bg(knob),
+            )
+        },
+        pressed,
+    )
+}
+
+/// A few choices next to each other, for the settings.
+pub fn options(
+    id: &'static str,
+    labels: &[&'static str],
+    selected: usize,
+    pressed: impl Fn(usize, &mut Window, &mut App) + Clone + 'static,
+) -> impl IntoElement {
+    let choices = labels.iter().enumerate().map(|(n, label)| {
+        let pressed = pressed.clone();
+        let on = n == selected;
+        press(
+            (id, n),
+            18.,
+            |d| {
+                d.h(px(36.))
+                    .px(px(15.))
+                    .rounded(px(18.))
+                    .flex()
+                    .items_center()
+                    .font_weight(MEDIUM)
+                    .whitespace_nowrap()
+                    .text_color(rgb(if on { INK } else { MUTE }))
+                    .map(|d| if on { d.child(raised(18.)) } else { d.hover(|s| s.text_color(rgb(INK))) })
+                    .child(div().relative().child(*label))
+            },
+            move |window, cx| pressed(n, window, cx),
+        )
+    });
+    div()
+        .relative()
+        .flex_none()
+        .flex()
+        .p(px(4.))
+        .rounded(px(22.))
+        .bg(white(0.07))
+        .child(ring(22., white(0.08)))
+        .children(choices.collect::<Vec<_>>())
 }
 
 /// A row of choices with a lens on the current one, `at` tabs from the left.

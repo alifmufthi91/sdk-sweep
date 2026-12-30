@@ -6,6 +6,7 @@ use sweep_scan::{Category, Item, Report};
 
 use crate::data;
 use crate::projects::{Worked, idle};
+use crate::settings::Settings;
 
 #[derive(Clone, Debug)]
 pub struct Pick {
@@ -14,20 +15,52 @@ pub struct Pick {
     pub freed: u64,
 }
 
+/// What may be suggested at all.
+#[derive(Clone, Copy, Debug)]
+pub struct Allowed {
+    pub caches: bool,
+    pub builds: bool,
+    /// Packages of idle projects.
+    pub idle: bool,
+    /// Nothing smaller than this.
+    pub least: u64,
+}
+
+impl Allowed {
+    pub fn by(settings: &Settings) -> Self {
+        Self {
+            caches: settings.suggest_caches,
+            builds: settings.suggest_builds,
+            idle: settings.suggest_idle,
+            least: settings.least(),
+        }
+    }
+
+    /// `rank` as from `rank`.
+    fn allows(self, rank: u8, bytes: u64) -> bool {
+        let kind = match rank {
+            1 => self.caches,
+            3 => self.idle,
+            _ => self.builds,
+        };
+        kind && bytes >= self.least
+    }
+}
+
 /// How little an item would be missed, lowest first, or `None` if it isn't suggested:
 /// anything that may not come back by itself, such as models and temporary files.
 fn rank(item: &Item, worked: &Worked) -> Option<(u8, &'static str)> {
     let old = data::project(item).and_then(|p| worked.get(&p)).is_some_and(|t| idle(*t));
     match (status(item).0, item.category, old) {
         (Status::Safe, Category::ProjectDependencies, true) => {
-            Some((0, "Build output of a project without changes for 6 months"))
+            Some((0, "Build output of an idle project"))
         }
         (Status::Safe, Category::PackageCache, _) => Some((1, "Cache, downloaded again when needed")),
         (Status::Safe, Category::ProjectDependencies, false) => {
             Some((2, "Build output, the next build takes longer"))
         }
         (Status::Review, Category::ProjectDependencies, true) => {
-            Some((3, "Packages of a project without changes for 6 months"))
+            Some((3, "Packages of an idle project"))
         }
         _ => None,
     }
@@ -39,13 +72,13 @@ pub fn freed(report: &Report, picks: &[Pick]) -> u64 {
 }
 
 /// Enough items to free `goal` bytes, or all suitable ones if that isn't possible.
-pub fn suggest(report: &Report, worked: &Worked, limits: &Limits, goal: u64) -> Vec<Pick> {
+pub fn suggest(report: &Report, worked: &Worked, limits: &Limits, allowed: Allowed, goal: u64) -> Vec<Pick> {
     let mut all: Vec<(u8, Pick)> = report
         .items
         .iter()
         .filter(|i| refusal(i, limits).is_none())
         .filter_map(|i| {
-            let (rank, why) = rank(i, worked)?;
+            let (rank, why) = rank(i, worked).filter(|r| allowed.allows(r.0, i.bytes))?;
             Some((rank, Pick { path: i.path.clone(), why, freed: i.freed }))
         })
         .collect();
@@ -75,6 +108,8 @@ mod tests {
     use sweep_clean::Keeps;
 
     const RUST: &str = "Rust build output (target)";
+
+    const EVERYTHING: Allowed = Allowed { caches: true, builds: true, idle: true, least: 0 };
 
     fn report() -> Report {
         use Category::*;
@@ -119,7 +154,7 @@ mod tests {
             (r"C:\me\projects\old".into(), old),
             (r"C:\me\projects\new".into(), SystemTime::now()),
         ]);
-        suggest(report, &worked, limits, goal).iter().map(|p| p.freed).collect()
+        suggest(report, &worked, limits, EVERYTHING, goal).iter().map(|p| p.freed).collect()
     }
 
     #[test]
@@ -138,6 +173,21 @@ mod tests {
         assert_eq!(pick(10_000, &Limits::default()), [20, 40, 10, 60, 30]);
         let keeps = Keeps::new(vec![r"C:\me\projects\old".into()]);
         assert_eq!(pick(10_000, &Limits { keeps, ..Default::default() }), [40, 10, 60]);
+    }
+
+    #[test]
+    fn only_what_is_allowed_is_suggested() {
+        let old = SystemTime::now() - Duration::from_secs(400 * 86400);
+        let worked = Worked::from([(r"C:\me\projects\old".into(), old)]);
+        let with = |allowed| {
+            let picks = suggest(&report(), &worked, &Limits::default(), allowed, 10_000);
+            picks.iter().map(|p| p.freed).collect::<Vec<_>>()
+        };
+        assert_eq!(with(Allowed { caches: false, ..EVERYTHING }), [20, 60, 30]);
+        assert_eq!(with(Allowed { builds: false, ..EVERYTHING }), [40, 10, 30]);
+        assert_eq!(with(Allowed { idle: false, ..EVERYTHING }), [20, 40, 10, 60]);
+        // Compared with the whole size, which is twice as much here.
+        assert_eq!(with(Allowed { least: 80, ..EVERYTHING }), [40, 60]);
     }
 
     #[test]
