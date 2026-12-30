@@ -8,6 +8,13 @@ Most important first.
 2. [ ] Speed up scans by checking only what changed
 3. [ ] Check apps installed by winget
 
+## Later
+
+- [ ] About page or panel
+- [ ] FAQ page or panel
+- [ ] A way to email issues with the app to the developer
+- [ ] Find a way to update automatically through GitHub Releases, while the project stays closed source in a private repo
+
 ## Done
 
 - [x] Do a first real clean (2026-12-30: 27.9 GB deleted, 25.5 GB moved to the Recycle Bin)

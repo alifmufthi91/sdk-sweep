@@ -524,6 +524,9 @@ impl Sweep {
             .child(
                 div()
                     .id("drag")
+                    // Otherwise the window takes the click as one on itself, to get the focus, and
+                    // Windows never gets to move it.
+                    .occlude()
                     .flex_1()
                     .h_full()
                     .window_control_area(WindowControlArea::Drag)
