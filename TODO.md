@@ -6,7 +6,7 @@ Most important first.
 
 1. [ ] Speed up scans by checking only what changed
 2. [ ] Check apps installed by winget
-3. [ ] Send screenshots of the app layouts to Claude Design for a later redesign
+3. [ ] Redesign the app, starting from the screens in Claude Design: https://claude.ai/artifact/2E75QJgz3k275VzzwrEVoY
 
 ## Done
 
@@ -18,3 +18,4 @@ Most important first.
 - [x] Move SDKs without an uninstaller to the Recycle Bin (2026-12-30)
 - [x] Count shared files across all chosen items (2026-12-30)
 - [x] Delete a whole project instead of its dependencies (2026-12-30)
+- [x] Send screenshots of all screens to Claude Design (2026-12-30)
