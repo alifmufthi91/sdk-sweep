@@ -140,14 +140,9 @@ The installer needs NSIS, either in PATH or the copy electron-builder keeps.
 - `assets/make_icon.py` draws the icon. `assets/make_licenses.py` collects the licenses that
   About shows; run it after changing dependencies. `assets/fonts` holds Geist with its license.
 
-### Design
-
-The design is in Claude Design: https://claude.ai/artifact/2E75QJgz3k275VzzwrEVoY. There are
-no settings for the look. SDK Sweep follows the transparency and animation settings of
-the system. In development builds, `SWEEP_SOLID=1` shows it without transparency.
-
 `SWEEP_DATA` names another folder for the files above, which helps to try things without touching your
 own settings and history.
+In development builds, `SWEEP_SOLID=1` shows the app without transparency.
 
 ## License
 
