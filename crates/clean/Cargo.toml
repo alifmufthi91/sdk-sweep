@@ -2,6 +2,7 @@
 name = "sweep-clean"
 version = "0.1.0"
 edition = "2024"
+license = "Apache-2.0"
 description = "Removes what sweep-scan found, after a review and under strict safety rules."
 
 [dependencies]

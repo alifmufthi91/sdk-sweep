@@ -10,7 +10,7 @@ Most important first.
 ## Later
 
 - [ ] Report a problem: designed in Claude Design, but how to send reports is still open
-- [ ] Find a way to update automatically through GitHub Releases, while the project stays closed source in a private repo
+- [ ] Find a way to update automatically through GitHub Releases, now that the project is open source
 
 ## Done
 

@@ -775,7 +775,8 @@ impl Sweep {
             fact(
                 "Licenses",
                 div()
-                    .child("Geist and Geist Mono, SIL Open Font License")
+                    .child("SDK Sweep, Apache License 2.0")
+                    .child(div().child("Geist and Geist Mono, SIL Open Font License"))
                     .child(div().child("GPUI, Apache License 2.0"))
                     .child(div().child("glassloom, MIT License"))
                     .child(div().mt(px(10.)).flex().child(licenses))

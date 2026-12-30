@@ -3,8 +3,6 @@
 A free Windows tool that finds the SDKs, package caches and project dependencies your development
 tools leave behind, shows how much space they take, and cleans what you choose.
 
-![SDK Sweep showing developer files by category, with sizes](screenshot.png)
-
 Nothing is chosen for you at the start, and nothing is removed before you have seen it on the
 Review page.
 
@@ -142,7 +140,14 @@ Windows. In development builds, `SWEEP_SOLID=1` shows it without transparency.
 `SWEEP_DATA` names another folder for the files above, which helps to try things without touching your
 own settings and history.
 
+## License
+
+Copyright 2026 Kienz. SDK Sweep is open source under the [Apache License 2.0](LICENSE). The licenses of
+the software and fonts it is built with are in [licenses.txt](assets/licenses.txt).
+
+It deletes files. It checks a lot before it does, but it comes without any warranty, so look at the Review
+page before you clean.
+
 ## Contact
 
-Made by Kienz, alif.mufthi@gmail.com. The licenses of the software and fonts it is built with are in
-[licenses.txt](assets/licenses.txt).
+Made by Kienz, alif.mufthi@gmail.com.

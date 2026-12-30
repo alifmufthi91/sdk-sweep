@@ -1,0 +1,8 @@
+SDK Sweep
+Copyright 2026 Kienz
+
+Licensed under the Apache License, Version 2.0. See LICENSE.
+
+The folder vendor/glassloom-gpui-desktop holds a modified copy of GPUI, copyright 2022-2025
+Zed Industries, Inc., under the same license. Its README says what was changed.
+The licenses of everything else that is built in are in assets/licenses.txt.

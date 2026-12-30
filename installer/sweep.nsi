@@ -29,7 +29,7 @@ VIAddVersionKey ProductName "SDK Sweep"
 VIAddVersionKey ProductVersion "${VERSION}"
 VIAddVersionKey FileDescription "SDK Sweep installer"
 VIAddVersionKey FileVersion "${VERSION}"
-VIAddVersionKey LegalCopyright ""
+VIAddVersionKey LegalCopyright "Copyright 2026 Kienz, Apache License 2.0"
 
 !define MUI_ICON "..\assets\sweep.ico"
 !define MUI_UNICON "..\assets\sweep.ico"
@@ -65,6 +65,8 @@ Section "SDK Sweep" MAIN
   !insertmacro WAIT_UNTIL_CLOSED
   SetOutPath "$INSTDIR"
   File "/oname=sweep.exe" "${SOURCE}"
+  File "/oname=License.txt" "..\LICENSE"
+  File "/oname=Notice.txt" "..\NOTICE"
   File "/oname=Geist font license.txt" "..\assets\fonts\OFL.txt"
   WriteUninstaller "$INSTDIR\uninstall.exe"
   ; Shortcuts of versions under the old name are replaced by new ones.
@@ -96,6 +98,8 @@ Section "un.SDK Sweep" UNMAIN
   !insertmacro WAIT_UNTIL_CLOSED
   ; Only what was installed, by name. The folder goes only if nothing else is in it.
   Delete "$INSTDIR\sweep.exe"
+  Delete "$INSTDIR\License.txt"
+  Delete "$INSTDIR\Notice.txt"
   Delete "$INSTDIR\Geist font license.txt"
   Delete "$INSTDIR\uninstall.exe"
   RMDir "$INSTDIR"
