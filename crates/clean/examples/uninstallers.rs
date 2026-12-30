@@ -1,6 +1,6 @@
 //! Lists which official uninstaller belongs to each SDK found on this PC, and which
 //! folders share files with others. Starts and changes nothing.
-use sweep_clean::{Installed, Limits, Status, notes, status, uninstallers};
+use sweep_clean::{copy_refusal, Installed, Limits, Status, notes, status, uninstallers};
 use sweep_scan::{Options, Progress, Rules, scan, size_label};
 
 fn main() {
@@ -16,7 +16,13 @@ fn main() {
             println!("   . {note}");
         }
         match uninstallers(item, &installed, &Limits::default()) {
-            Err(why) => println!("   - {why}"),
+            Err(why) => {
+                println!("   - {why}");
+                match copy_refusal(item, &installed, &Limits::default()) {
+                    None => println!("   = can go to the Recycle Bin"),
+                    Some(why) => println!("   = stays: {why}"),
+                }
+            }
             Ok(list) => {
                 for u in list {
                     println!("   > {}: {} {:?}", u.name, u.command(), u.warnings);

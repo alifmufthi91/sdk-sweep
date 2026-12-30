@@ -11,11 +11,13 @@
 //! - Only caches that are recreated by themselves are deleted for good. Anything else
 //!   goes to the Recycle Bin, or stays if it doesn't fit and permanent deletion
 //!   wasn't allowed for it.
-//! - Installed software is only removed by its own uninstaller.
+//! - Installed software is only removed by its own uninstaller. SDKs that have none can go
+//!   to the Recycle Bin, one at a time, but are never deleted for good.
 //! - Every step is written to a log first. Without a log nothing is removed.
 
 mod bin;
 mod chocolatey;
+mod copies;
 mod facts;
 mod history;
 mod keep;
@@ -28,6 +30,7 @@ mod uninstall;
 mod win;
 
 pub use chocolatey::{Chocolatey, Package};
+pub use copies::{copy_refusal, review_copy};
 pub use history::{History, Past, Run, history};
 pub use keep::Keeps;
 pub use remove::{Outcome, Outcomes, Progress, clean};

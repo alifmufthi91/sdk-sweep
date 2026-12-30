@@ -147,9 +147,16 @@ pub(crate) fn own_files(item: &Item, entries: &[String]) -> Vec<String> {
         "include", "lib", "lib64", "scripts", "bin", "share", "etc", "man", "doc", "tcl",
         "pyvenv.cfg", ".gitignore", "cachedir.tag", ".lock",
     ];
+    // Flutter and Emscripten are used as copies of their own repository.
+    let usual: &[&str] = match item.name.as_str() {
+        "Flutter SDK" => &[".git", "pubspec.yaml"],
+        "Emscripten SDK" => &[".git"],
+        _ => &[],
+    };
     let environment = item.name == "Python virtual env";
     entries
         .iter()
+        .filter(|e| !usual.contains(&e.as_str()))
         .filter(|e| {
             PROJECT.contains(&e.as_str())
                 || Path::new(e).extension().is_some_and(|x| x == "sln")

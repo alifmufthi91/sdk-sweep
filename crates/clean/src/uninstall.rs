@@ -215,6 +215,33 @@ fn belongs(program: &Program, item: &Item, installed: &Installed) -> bool {
     fits || here || holds_it
 }
 
+/// The entry of "Installed apps" that an item may belong to, matched generously. Only for
+/// deciding against something, unlike `belongs`.
+pub(crate) fn installed_here(item: &Item, installed: &Installed) -> Option<String> {
+    let first = item.name.split([' ', '.', '/']).next().unwrap_or_default().to_lowercase();
+    let words = |name: &str| -> Vec<String> {
+        name.to_lowercase().split([' ', '(', ')', '-']).map(String::from).collect()
+    };
+    let found = installed.programs.iter().find(|program| {
+        let location = Path::new(program.location.trim().trim_matches('"'));
+        let known = location.is_absolute() && location.parent().is_some();
+        if known {
+            return is_within(location, &item.path) || is_within(&item.path, location);
+        }
+        let Some((exe, _)) = split(&program.uninstall) else { return false };
+        if is_within(&exe, &item.path) {
+            return true;
+        }
+        // These uninstallers are kept apart from the program, so they say nothing about where
+        // it is. The name and version have to do.
+        let apart = exe.ends_with("msiexec.exe")
+            || exe.components().any(|c| c.as_os_str().eq_ignore_ascii_case("Package Cache"));
+        let words = words(&program.name);
+        apart && words.contains(&first) && item.version.split(", ").any(|v| words.iter().any(|w| w == v))
+    });
+    found.map(|p| p.name.clone())
+}
+
 /// The uninstallers for an item, or why there are none.
 pub fn uninstallers(
     item: &Item,

@@ -12,7 +12,9 @@ use glassloom::gpui::{
     AnyElement, App, Context, Div, FontWeight, Hsla, Rgba, SharedString, Window, div, prelude::*, px,
     relative, rgb, uniform_list,
 };
-use sweep_clean::{Entry, Limits, Method, Outcome, Outcomes, Progress, Review, clean, review};
+use sweep_clean::{
+    Entry, Installed, Limits, Method, Outcome, Outcomes, Progress, Review, clean, review, review_copy,
+};
 use sweep_scan::{Item, size_label};
 
 use crate::extras::Extra;
@@ -137,16 +139,36 @@ impl Sweep {
 
     pub fn start_review(&mut self, cx: &mut Context<Self>) {
         let chosen = self.chosen_items();
+        let count = chosen.len();
+        self.check(count, move |limits, cancel| review(&chosen, limits, cancel), cx);
+    }
+
+    /// Reviews moving one SDK without an uninstaller to the Recycle Bin.
+    pub fn start_copy_review(&mut self, item: Item, cx: &mut Context<Self>) {
+        self.screen = None;
+        let check = move |limits: &Limits, cancel: &AtomicBool| {
+            review_copy(&item, &Installed::read(), limits, cancel)
+        };
+        self.check(1, check, cx);
+    }
+
+    /// Runs a review and shows it.
+    fn check(
+        &mut self,
+        count: usize,
+        review: impl FnOnce(&Limits, &AtomicBool) -> Option<Review> + Send + 'static,
+        cx: &mut Context<Self>,
+    ) {
         let Some(limits) = self.limits() else { return };
-        if chosen.is_empty() || self.running.is_some() || self.screen.is_some() {
+        if count == 0 || self.running.is_some() || self.screen.is_some() {
             return;
         }
         let cancel = Arc::new(AtomicBool::new(false));
-        self.screen = Some(Screen::Checking { cancel: cancel.clone(), count: chosen.len() });
+        self.screen = Some(Screen::Checking { cancel: cancel.clone(), count });
         self.hover = None;
         self.scroll_to_top();
         self.in_background(
-            move || review(&chosen, &limits, &cancel),
+            move || review(&limits, &cancel),
             |this, result, _| {
                 this.screen = match result {
                     Some(Some(review)) => Some(Screen::Ready { review, large: false }),
@@ -190,7 +212,7 @@ impl Sweep {
                     shown.entries().iter().map(|e| e.item().path.clone()).collect();
                 let outcomes = watched.done();
                 this.screen = Some(Screen::Done { review: shown, large, outcomes, problem });
-                this.chosen.clear();
+                this.chosen.retain(|path| !folders.contains(path));
                 this.start_scan(Some(("what was cleaned".into(), folders)), cx);
             },
             cx,
@@ -428,8 +450,13 @@ impl Sweep {
                         Outcome::Restored { .. } => {}
                     }
                 }
-                content.push(big(format!("{} deleted", size_label(freed))));
-                if binned > 0 {
+                if freed == 0 && binned > 0 {
+                    content.push(big(format!("{} moved to the Recycle Bin", size_label(binned))));
+                    content.push(small("Empty it to get the space back."));
+                } else {
+                    content.push(big(format!("{} deleted", size_label(freed))));
+                }
+                if freed > 0 && binned > 0 {
                     content.push(small(format!(
                         "{} moved to the Recycle Bin. Empty it to get the space back.",
                         size_label(binned)

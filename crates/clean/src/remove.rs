@@ -8,8 +8,10 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use sweep_scan::Rules;
 
+use crate::copies::copy_refusal;
 use crate::history::Log;
 use crate::review::{Entry, Limits, Method, Review, examine, refusal};
+use crate::uninstall::Installed;
 use crate::{bin, facts, win};
 
 /// The rule for `LEFTOVER` finds this name.
@@ -117,8 +119,17 @@ fn recheck<'a>(
         Method::TooBig if large_for_good => How::Delete,
         Method::TooBig => return Err("It doesn't fit in the Recycle Bin.".into()),
     };
-    if let Some(why) = refusal(&entry.item, limits) {
+    let refused = if entry.copy {
+        // Something may have been installed there since the review.
+        copy_refusal(&entry.item, &Installed::read(), limits)
+    } else {
+        refusal(&entry.item, limits)
+    };
+    if let Some(why) = refused {
         return Err(why);
+    }
+    if entry.copy && !matches!(how, How::Recycle) {
+        return Err("SDKs are never deleted for good.".into());
     }
     let before = entry.seen.as_ref().ok_or("It was not checked.")?;
     // Not cancellable: stopping waits for the current item.

@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
-use sweep_clean::{Keeps, Limits, Method, Outcome, Outcomes, Past, Progress, Review, can_restore, clean, history, restore, review};
+use sweep_clean::{Installed, Keeps, Limits, Method, Outcome, Outcomes, Past, Progress, Review, can_restore, clean, history, restore, review, review_copy};
 use sweep_scan::{Item, Options, Progress as ScanProgress, Rules, scan};
 
 const MB: usize = 1024 * 1024;
@@ -608,4 +608,71 @@ fn restoring_never_replaces_or_mixes_up_anything() {
     d.precious_is_safe();
     empty_from_bin(&place(&past));
     refused(&past, &d.limits, "no longer");
+}
+
+/// An unpacked Flutter: a copy of its own repository, with Dart inside.
+fn flutter(d: &Dummy) -> Item {
+    d.file("sdk/flutter/bin/flutter.bat", 10)
+        .file("sdk/flutter/packages/flutter/a", 2 * MB)
+        .file("sdk/flutter/.git/HEAD", 5)
+        .file("sdk/flutter/pubspec.yaml", 5);
+    fs::write(d.path("sdk/flutter/version"), "3.38.5").unwrap();
+    let items = d.items();
+    items.into_iter().find(|i| i.name == "Flutter SDK").unwrap()
+}
+
+fn review_sdk(d: &Dummy, item: &Item) -> Review {
+    review_copy(item, &Installed::default(), &d.limits, &AtomicBool::new(false)).unwrap()
+}
+
+#[test]
+fn an_sdk_without_an_uninstaller_can_go_to_the_bin_and_back() {
+    let d = Dummy::new();
+    let item = flutter(&d);
+    // The normal way still refuses it.
+    assert!(blocked(&d.review()).contains("uninstaller"));
+    let r = review_sdk(&d, &item);
+    assert!(matches!(r.entries()[0].method(), Method::Recycle), "{r:?}");
+    assert!(r.entries()[0].warnings()[0].contains("no project needs it"), "{r:?}");
+    // Permission to delete large things for good must not matter here.
+    let done = d.clean_with(r, true);
+    assert!(matches!(done[0].1, Outcome::Recycled { .. }), "{done:?}");
+    assert!(!item.path.exists());
+    let log = d.path("history.jsonl");
+    let past = history(&log).unwrap().runs[0].items[0].clone();
+    assert!(matches!(restore(&past, &d.limits, &log).unwrap(), Outcome::Restored { .. }));
+    assert!(d.path("sdk/flutter/.git/HEAD").exists());
+    d.precious_is_safe();
+}
+
+#[test]
+fn an_sdk_is_kept_if_it_is_too_big_used_or_holds_more() {
+    let mut d = Dummy::new();
+    let item = flutter(&d);
+    let r = review_sdk(&d, &item);
+
+    let open = File::options().read(true).share_mode(7).open(d.path("sdk/flutter/packages/flutter/a"));
+    assert!(why(&d.clean(r.clone())).contains("in use"));
+    drop(open);
+
+    d.limits.keeps = Keeps::new(vec![item.path.clone()]);
+    assert!(why(&d.clean(r.clone())).contains("Keep"));
+    assert!(blocked(&review_sdk(&d, &item)).contains("Keep"));
+    d.limits.keeps = Keeps::default();
+
+    d.file("sdk/flutter/package.json", 5);
+    assert!(blocked(&review_sdk(&d, &item)).contains("package.json"));
+    fs::remove_file(d.path("sdk/flutter/package.json")).unwrap();
+    d.file("sdk/flutter/home/me/notes.txt", 5);
+    assert!(blocked(&review_sdk(&d, &item)).contains("home folder"));
+    fs::remove_dir_all(d.path("sdk/flutter/home")).unwrap();
+
+    let large = d.path("sdk/flutter/large");
+    fs::write(&large, "x").unwrap();
+    assert!(Command::new("fsutil").args(["sparse", "setflag"]).arg(&large).output().unwrap().status.success());
+    File::options().write(true).open(&large).unwrap().set_len(4 << 40).unwrap();
+    let r = review_sdk(&d, &item);
+    assert!(blocked(&r).contains("never deletes SDKs"));
+    assert!(matches!(d.clean_with(r, true)[0].1, Outcome::Skipped { .. }));
+    assert!(large.exists() && d.path("sdk/flutter/version").exists());
 }

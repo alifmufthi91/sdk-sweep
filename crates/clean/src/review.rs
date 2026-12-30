@@ -6,10 +6,12 @@ use std::time::{Duration, SystemTime};
 
 use sweep_scan::{Item, Options, Progress as ScanProgress, Rules, is_within, scan};
 
+use crate::copies::{copy_refusal, copy_warnings};
 use crate::facts::{self, Facts};
 use crate::keep::Keeps;
 use crate::status::{RUST_OUTPUT, confirmed, own_files, status};
 use crate::tools::{self, Tool};
+use crate::uninstall::Installed;
 use crate::win;
 
 /// What a cleaning may touch.
@@ -39,6 +41,8 @@ pub struct Entry {
     pub(crate) method: Method,
     pub(crate) warnings: Vec<String>,
     pub(crate) seen: Option<Seen>,
+    /// An SDK without an uninstaller, see `copies`.
+    pub(crate) copy: bool,
 }
 
 /// What was there at the time of the review.
@@ -91,7 +95,7 @@ impl Review {
 }
 
 /// Folders that must stay whatever a rule matched.
-fn off_limits(path: &Path) -> Option<&'static str> {
+pub(crate) fn off_limits(path: &Path) -> Option<&'static str> {
     let folder = |name: &str| std::env::var_os(name).map(PathBuf::from).filter(|p| p.is_absolute());
     if !path.is_absolute() || path.parent().is_none_or(|p| p.parent().is_none()) {
         return Some("It is a drive or a folder directly on one.");
@@ -192,17 +196,36 @@ pub(crate) fn examine(
 
 /// Checks the chosen items and says what would happen to each. `None` if cancelled.
 pub fn review(items: &[Item], limits: &Limits, cancel: &AtomicBool) -> Option<Review> {
+    review_with(items, limits, cancel, None)
+}
+
+/// With `copies`, the items are SDKs without an uninstaller instead of things to clean.
+pub(crate) fn review_with(
+    items: &[Item],
+    limits: &Limits,
+    cancel: &AtomicBool,
+    copies: Option<&Installed>,
+) -> Option<Review> {
     let rules = Rules::built_in();
     let programs = win::running_programs();
     let mut space: HashMap<PathBuf, u64> = HashMap::new();
     let mut entries: Vec<Entry> = Vec::new();
     for item in items {
-        let mut entry =
-            Entry { item: item.clone(), method: Method::Recycle, warnings: Vec::new(), seen: None };
+        let mut entry = Entry {
+            item: item.clone(),
+            method: Method::Recycle,
+            warnings: Vec::new(),
+            seen: None,
+            copy: copies.is_some(),
+        };
         let overlaps = entries.iter().any(|e| {
             is_within(&item.path, &e.item.path) || is_within(&e.item.path, &item.path)
         });
-        let checked = match refusal(item, limits) {
+        let refused = match copies {
+            Some(installed) => copy_refusal(item, installed, limits),
+            None => refusal(item, limits),
+        };
+        let checked = match refused {
             Some(why) => Err(why),
             None if overlaps => Err("It overlaps another chosen item.".into()),
             None => examine(item, &rules, cancel)?,
@@ -211,6 +234,9 @@ pub fn review(items: &[Item], limits: &Limits, cancel: &AtomicBool) -> Option<Re
             Err(why) => entry.method = Method::Blocked(why),
             Ok((seen, names)) => {
                 let facts = &seen.facts;
+                if entry.copy {
+                    entry.warnings = copy_warnings(item);
+                }
                 if item.name == RUST_OUTPUT {
                     let programs = facts::finished_programs(&item.path);
                     let shown = programs.iter().take(3).cloned().collect::<Vec<_>>().join(", ");
@@ -233,7 +259,7 @@ pub fn review(items: &[Item], limits: &Limits, cancel: &AtomicBool) -> Option<Re
                 if facts.online > 0 {
                     entry.warnings.push("Has files that are only online, and deletes them there".into());
                 }
-                entry.method = if confirmed(item, &names) {
+                entry.method = if !entry.copy && confirmed(item, &names) {
                     tools::command(item).map_or(Method::Delete, Method::Command)
                 } else {
                     let drive = win::drive_of(&item.path).unwrap_or_default();
@@ -242,6 +268,9 @@ pub fn review(items: &[Item], limits: &Limits, cancel: &AtomicBool) -> Option<Re
                     if facts.bytes < *left {
                         *left -= facts.bytes;
                         Method::Recycle
+                    } else if entry.copy {
+                        let why = "It doesn't fit in the Recycle Bin, and Sweep never deletes SDKs for good.";
+                        Method::Blocked(why.into())
                     } else {
                         Method::TooBig
                     }

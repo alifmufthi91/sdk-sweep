@@ -6,7 +6,7 @@ use glassloom::gpui::{
     AnyElement, App, Context, FontWeight, Hsla, Rgba, SharedString, Window, div, prelude::*, px, uniform_list,
 };
 use sweep_clean::{
-    History, How, Installed, Outcome, Past, Uninstaller, can_restore, history, local_time, notes, restore,
+    History, How, Installed, Outcome, Past, Uninstaller, can_restore, copy_refusal, history, local_time, notes, restore,
     uninstall, uninstallers,
 };
 use sweep_scan::{Item, size_label};
@@ -34,6 +34,8 @@ pub struct Removal {
     item: Item,
     installed: Installed,
     options: Result<Vec<Uninstaller>, String>,
+    /// Without an uninstaller: why it can't go to the Recycle Bin either, or `None` if it can.
+    stays: Option<String>,
     state: State,
 }
 
@@ -115,7 +117,9 @@ impl Sweep {
         let items = self.report.as_ref().map_or(&[][..], |r| &r.items);
         let installed = Installed::read().protect(items, &limits.keeps);
         let options = uninstallers(&item, &installed, &limits);
-        self.show(Extra::Uninstall(Removal { item, installed, options, state: State::Asking }), cx);
+        let stays = copy_refusal(&item, &installed, &limits);
+        let removal = Removal { item, installed, options, stays, state: State::Asking };
+        self.show(Extra::Uninstall(removal), cx);
     }
 
     /// Only the buttons on the Uninstall screen call this.
@@ -274,9 +278,8 @@ impl Sweep {
                 content.push(self.lines(count, ink, window, cx));
                 (content, vec![glass.action("done", "Close", 100., close).into_any_element()])
             }
-            Extra::Uninstall(Removal { item, installed, options, state }) => {
-                let notes = notes(item, installed);
-                self.uninstall_screen(item, options, &notes, state, close, glass, ink, cx)
+            Extra::Uninstall(removal) => {
+                self.uninstall_screen(removal, close, glass, ink, cx)
             }
         }
     }
@@ -333,15 +336,14 @@ impl Sweep {
     #[allow(clippy::too_many_arguments)]
     fn uninstall_screen(
         &self,
-        item: &Item,
-        options: &Result<Vec<Uninstaller>, String>,
-        notes: &[String],
-        state: &State,
+        removal: &Removal,
         close: impl Fn(&mut Window, &mut App) + 'static,
         glass: Glass,
         ink: Rgba,
         cx: &mut Context<Self>,
     ) -> Parts {
+        let Removal { item, installed, options, stays, state } = removal;
+        let notes = notes(item, installed);
         let mut content = vec![
             big(if item.name == "Chocolatey packages" {
                 "Apps from Chocolatey".into()
@@ -367,7 +369,33 @@ impl Sweep {
             (State::Running, _) => content.push(
                 div().child("Waiting for the uninstaller to finish…").into_any_element(),
             ),
-            (State::Asking, Err(why)) => content.push(div().child(why.clone()).into_any_element()),
+            (State::Asking, Err(why)) => {
+                content.push(div().child(why.clone()).into_any_element());
+                match stays {
+                    // The same reason needn't be given twice.
+                    Some(stays) if stays == why => {}
+                    Some(stays) => {
+                        content.push(small(format!("Sweep can't remove it either: {stays}")));
+                    }
+                    None => {
+                        content.push(small(
+                            "Sweep can move the whole folder to the Recycle Bin. You can restore it from \
+                             the history until you empty the bin.",
+                        ));
+                        let (view, item) = (cx.weak_entity(), item.clone());
+                        let start = move |_: &mut Window, cx: &mut App| {
+                            let _ = view.update(cx, |this, cx| this.start_copy_review(item.clone(), cx));
+                        };
+                        content.push(
+                            div()
+                                .flex()
+                                .pt(px(8.))
+                                .child(glass.action("copy", "Review moving it…", 170., start))
+                                .into_any_element(),
+                        );
+                    }
+                }
+            }
             (State::Asking, Ok(list)) => {
                 let mut options = Vec::new();
                 for (n, option) in list.iter().enumerate() {
