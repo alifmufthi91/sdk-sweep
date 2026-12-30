@@ -37,7 +37,7 @@ fn problem(past: &Past, limits: &Limits) -> Option<String> {
         return Some("It was not moved to the Recycle Bin.".into());
     };
     if !limits.only.is_empty() && !limits.only.iter().any(|o| is_within(&past.path, o)) {
-        return Some("It is outside the folders Sweep was started with.".into());
+        return Some("It is outside the folders SDK Sweep was started with.".into());
     }
     let in_bin = place.components().any(|c| c.as_os_str().eq_ignore_ascii_case("$Recycle.Bin"));
     if !in_bin || !fs::symlink_metadata(place).is_ok_and(|m| m.is_dir()) {

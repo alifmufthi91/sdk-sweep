@@ -48,7 +48,7 @@ const SAFE_CACHES: [(&str, &[&str]); 15] = [
 ];
 pub const RUST_OUTPUT: &str = "Rust build output (target)";
 /// Where a cleaning that was cut off left what it was deleting.
-pub const LEFTOVER: &str = "Unfinished Sweep cleaning";
+pub const LEFTOVER: &str = "Unfinished SDK Sweep cleaning";
 const INSTALLED_PACKAGES: [&str; 4] =
     ["npm global packages", "Scoop apps", "Chocolatey packages", "vcpkg"];
 const VS_PACKAGES: &str = "Visual Studio installer cache";

@@ -1,4 +1,7 @@
-# Sweep
+# SDK Sweep
+
+It was called Sweep until version 2.1. Folders, the program file and the registry keep that name,
+so that updates find what older versions stored.
 
 Finds SDKs, package caches and project dependencies on this PC, shows how
 much space they take and cleans what you choose.

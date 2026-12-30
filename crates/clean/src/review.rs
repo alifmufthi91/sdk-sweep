@@ -159,7 +159,7 @@ pub(crate) fn off_limits(path: &Path) -> Option<&'static str> {
         return Some("It holds your personal folders.");
     }
     if std::env::current_exe().is_ok_and(|exe| is_within(&exe, path)) {
-        return Some("Sweep is running from inside it.");
+        return Some("SDK Sweep is running from inside it.");
     }
     // Docker keeps volumes in several places, so nothing of it is touched.
     let docker = path.components().any(|c| {
@@ -186,10 +186,10 @@ pub(crate) fn out_of_bounds(item: &Item, limits: &Limits) -> Option<String> {
         return Some("You marked it, or something in it, as Keep.".into());
     }
     if limits.skip.iter().any(|s| is_within(&item.path, s) || is_within(s, &item.path)) {
-        return Some("It is in, or around, a folder that Sweep should skip.".into());
+        return Some("It is in, or around, a folder that SDK Sweep should skip.".into());
     }
     if !limits.only.is_empty() && !limits.only.iter().any(|o| is_within(&item.path, o)) {
-        return Some("It is outside the folders Sweep was started with.".into());
+        return Some("It is outside the folders SDK Sweep was started with.".into());
     }
     None
 }
@@ -341,7 +341,7 @@ pub(crate) fn review_with(
                         match kind {
                             Kind::Cleanable => Method::TooBig,
                             Kind::Copy => Method::Blocked(
-                                "It doesn't fit in the Recycle Bin, and Sweep never deletes SDKs for good."
+                                "It doesn't fit in the Recycle Bin, and SDK Sweep never deletes SDKs for good."
                                     .into(),
                             ),
                             Kind::Project => Method::Blocked(

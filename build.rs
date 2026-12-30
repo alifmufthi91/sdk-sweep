@@ -7,8 +7,8 @@ fn main() {
     let mut resource = winresource::WindowsResource::new();
     // The window looks for its icon under the number 1.
     resource.set_icon_with_id("assets/sweep.ico", "1");
-    resource.set("ProductName", "Sweep");
-    resource.set("FileDescription", "Sweep");
+    resource.set("ProductName", "SDK Sweep");
+    resource.set("FileDescription", "SDK Sweep");
     if let Err(e) = resource.compile() {
         panic!("could not add the icon: {e}");
     }

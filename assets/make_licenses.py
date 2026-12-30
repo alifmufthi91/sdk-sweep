@@ -1,4 +1,4 @@
-"""Collects the licenses of everything that is built into Sweep in licenses.txt.
+"""Collects the licenses of everything that is built into SDK Sweep in licenses.txt.
 Run it in this folder after changing dependencies. It only reads what cargo has downloaded."""
 import json
 import pathlib
@@ -28,7 +28,7 @@ for p in sorted(packages.values(), key=lambda p: (p["name"].lower(), p["version"
         plain.append(f'{label}  {p["repository"] or ""}'.rstrip())
 line = "=" * 78
 font = (ROOT / "assets/fonts/OFL.txt").read_text(encoding="utf8").strip()
-out = ["Sweep contains the following software and fonts. Thanks to everyone who made them.",
+out = ["SDK Sweep contains the following software and fonts. Thanks to everyone who made them.",
        f"{line}\nGeist and Geist Mono (SIL Open Font License 1.1)\n{line}\n\n{font}"]
 for text, names in sorted(texts.items(), key=lambda t: (-len(t[1]), t[1][0].lower())):
     out.append(f"{line}\n" + "\n".join(dict.fromkeys(names)) + f"\n{line}\n\n{text}")

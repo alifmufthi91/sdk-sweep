@@ -311,7 +311,7 @@ impl Walk<'_> {
         self.progress.unreadable.fetch_add(1, Relaxed);
         let why = match error.kind() {
             std::io::ErrorKind::PermissionDenied => "Windows denied access.".into(),
-            std::io::ErrorKind::NotFound => "It was gone by the time Sweep got there.".into(),
+            std::io::ErrorKind::NotFound => "It was gone by the time SDK Sweep got there.".into(),
             _ => error.to_string(),
         };
         let mut unread = lock(&self.progress.unread);

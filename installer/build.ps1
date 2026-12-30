@@ -1,4 +1,4 @@
-# Builds the release version and the installer: dist\Sweep-Setup-<version>.exe
+# Builds the release version and the installer: dist\SDK-Sweep-Setup-<version>.exe
 # Needs NSIS. Uses the one in PATH, or the copy that electron-builder keeps.
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot
@@ -23,7 +23,7 @@ Push-Location $root
 try { cargo build --release; if ($LASTEXITCODE) { throw 'The build failed.' } } finally { Pop-Location }
 
 $dist = New-Item -ItemType Directory -Force "$root\dist"
-$output = Join-Path $dist "Sweep-Setup-$version.exe"
+$output = Join-Path $dist "SDK-Sweep-Setup-$version.exe"
 & $nsis /V2 "/DVERSION=$version" "/DSOURCE=$root\target\release\sweep.exe" "/DOUTPUT=$output" "$PSScriptRoot\sweep.nsi"
 if ($LASTEXITCODE) { throw 'The installer could not be built.' }
 Write-Output $output

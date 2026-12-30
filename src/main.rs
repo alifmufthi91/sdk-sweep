@@ -615,7 +615,7 @@ impl Sweep {
                             .size(px(22.))
                             .when(!active, |d| d.grayscale(true).opacity(0.6)),
                     )
-                    .child(div().font_weight(ui::MEDIUM).text_color(ink).child("Sweep")),
+                    .child(div().font_weight(ui::MEDIUM).text_color(ink).child("SDK Sweep")),
             )
             .child(settings.enabled(!busy || self.report.is_none() && !self.watching).tip("Settings"))
             .child(history.enabled(!busy).tip("History"))
@@ -757,14 +757,14 @@ fn main() {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             window_min_size: Some(size(px(960.), px(600.))),
             titlebar: Some(TitlebarOptions {
-                title: Some("Sweep".into()),
+                title: Some("SDK Sweep".into()),
                 appears_transparent: true,
                 ..Default::default()
             }),
             ..Default::default()
         };
         let opened = cx.open_window(options, |window, cx| {
-            window.set_window_title("Sweep");
+            window.set_window_title("SDK Sweep");
             cx.new(|cx| Sweep::new(window, cx))
         });
         if let Err(e) = opened {

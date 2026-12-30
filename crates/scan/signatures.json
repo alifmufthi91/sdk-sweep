@@ -88,7 +88,7 @@
   { "name": "vcpkg", "category": "Package cache", "all": ["vcpkg.exe", "ports"], "version": "" },
   { "name": "Visual Studio installer cache", "category": "Package cache", "path": "Microsoft/VisualStudio/Packages", "version": "" },
 
-  { "name": "Unfinished Sweep cleaning", "category": "Temporary files", "path": ".sweep-cleaning", "version": "" },
+  { "name": "Unfinished SDK Sweep cleaning", "category": "Temporary files", "path": ".sweep-cleaning", "version": "" },
   { "name": "node_modules", "category": "Project dependencies", "path": "node_modules", "version": "" },
   { "name": "Python virtual env", "category": "Project dependencies", "all": ["pyvenv.cfg"], "version": "" },
   { "name": "Rust build output (target)", "category": "Project dependencies", "all": [".rustc_info.json"], "version": "" },

@@ -1,27 +1,33 @@
-; Installs Sweep for the current user only, so it never needs administrator rights.
+; Installs SDK Sweep for the current user only, so it never needs administrator rights.
 ; Built by build.ps1, which passes VERSION, SOURCE and OUTPUT.
 Unicode true
 ManifestDPIAware true
 !include MUI2.nsh
 !include FileFunc.nsh
 
+; Used for folders and the registry. The app was called Sweep before, and keeping this name
+; lets an update replace that version and find its settings.
 ; Another name lets a test install live next to the real one without touching it.
 !ifndef NAME
   !define NAME "Sweep"
 !endif
+; What people see.
+!ifndef TITLE
+  !define TITLE "SDK Sweep"
+!endif
 !define KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\${NAME}"
 
-Name "${NAME}"
+Name "${TITLE}"
 OutFile "${OUTPUT}"
 RequestExecutionLevel user
 InstallDir "$LOCALAPPDATA\Programs\${NAME}"
 InstallDirRegKey HKCU "${KEY}" "InstallLocation"
 SetCompressor /SOLID lzma
-BrandingText "Sweep ${VERSION}"
+BrandingText "SDK Sweep ${VERSION}"
 VIProductVersion "${VERSION}.0"
-VIAddVersionKey ProductName "Sweep"
+VIAddVersionKey ProductName "SDK Sweep"
 VIAddVersionKey ProductVersion "${VERSION}"
-VIAddVersionKey FileDescription "Sweep installer"
+VIAddVersionKey FileDescription "SDK Sweep installer"
 VIAddVersionKey FileVersion "${VERSION}"
 VIAddVersionKey LegalCopyright ""
 
@@ -39,14 +45,14 @@ VIAddVersionKey LegalCopyright ""
 !insertmacro MUI_UNPAGE_INSTFILES
 !insertmacro MUI_LANGUAGE "English"
 
-; Asks to close Sweep while its file is in use. Without a window it gives up instead.
+; Asks to close it while its file is in use. Without a window it gives up instead.
 !macro WAIT_UNTIL_CLOSED
   check:
   IfFileExists "$INSTDIR\sweep.exe" 0 closed
   ClearErrors
   FileOpen $0 "$INSTDIR\sweep.exe" a
   IfErrors 0 free
-  MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "Sweep is running. Close it and choose Retry." /SD IDCANCEL IDRETRY check
+  MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "SDK Sweep is running. Close it and choose Retry." /SD IDCANCEL IDRETRY check
   SetErrorLevel 2
   Abort
   free:
@@ -54,15 +60,21 @@ VIAddVersionKey LegalCopyright ""
   closed:
 !macroend
 
-Section "Sweep" MAIN
+Section "SDK Sweep" MAIN
   SectionIn RO
   !insertmacro WAIT_UNTIL_CLOSED
   SetOutPath "$INSTDIR"
   File "/oname=sweep.exe" "${SOURCE}"
   File "/oname=Geist font license.txt" "..\assets\fonts\OFL.txt"
   WriteUninstaller "$INSTDIR\uninstall.exe"
-  CreateShortcut "$SMPROGRAMS\${NAME}.lnk" "$INSTDIR\sweep.exe"
-  WriteRegStr HKCU "${KEY}" "DisplayName" "${NAME}"
+  ; Shortcuts of versions under the old name are replaced by new ones.
+  Delete "$SMPROGRAMS\${NAME}.lnk"
+  CreateShortcut "$SMPROGRAMS\${TITLE}.lnk" "$INSTDIR\sweep.exe"
+  IfFileExists "$DESKTOP\${NAME}.lnk" 0 no_old_shortcut
+  Delete "$DESKTOP\${NAME}.lnk"
+  CreateShortcut "$DESKTOP\${TITLE}.lnk" "$INSTDIR\sweep.exe"
+  no_old_shortcut:
+  WriteRegStr HKCU "${KEY}" "DisplayName" "${TITLE}"
   WriteRegStr HKCU "${KEY}" "DisplayVersion" "${VERSION}"
   WriteRegStr HKCU "${KEY}" "DisplayIcon" "$INSTDIR\sweep.exe"
   WriteRegStr HKCU "${KEY}" "InstallLocation" "$INSTDIR"
@@ -76,10 +88,10 @@ Section "Sweep" MAIN
 SectionEnd
 
 Section /o "Desktop shortcut"
-  CreateShortcut "$DESKTOP\${NAME}.lnk" "$INSTDIR\sweep.exe"
+  CreateShortcut "$DESKTOP\${TITLE}.lnk" "$INSTDIR\sweep.exe"
 SectionEnd
 
-Section "un.Sweep" UNMAIN
+Section "un.SDK Sweep" UNMAIN
   SectionIn RO
   !insertmacro WAIT_UNTIL_CLOSED
   ; Only what was installed, by name. The folder goes only if nothing else is in it.
@@ -87,8 +99,8 @@ Section "un.Sweep" UNMAIN
   Delete "$INSTDIR\Geist font license.txt"
   Delete "$INSTDIR\uninstall.exe"
   RMDir "$INSTDIR"
-  Delete "$SMPROGRAMS\${NAME}.lnk"
-  Delete "$DESKTOP\${NAME}.lnk"
+  Delete "$SMPROGRAMS\${TITLE}.lnk"
+  Delete "$DESKTOP\${TITLE}.lnk"
   DeleteRegKey HKCU "${KEY}"
 SectionEnd
 

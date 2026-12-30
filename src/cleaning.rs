@@ -830,7 +830,7 @@ impl Sweep {
                     let (name, _) = data::names(item);
                     let why = match ended(e) {
                         Some(Outcome::Skipped { why } | Outcome::Partly { why, .. }) => why.clone(),
-                        _ => "Sweep didn't get to it.".into(),
+                        _ => "SDK Sweep didn't get to it.".into(),
                     };
                     let partly = match ended(e) {
                         Some(Outcome::Partly { bytes, .. }) => {

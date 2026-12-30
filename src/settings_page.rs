@@ -21,7 +21,7 @@ use crate::{Fit, Sweep, grouped, store};
 
 const MAKER: &str = "Kienz";
 const CONTACT: &str = "alif.mufthi@gmail.com";
-const VERSION: &str = concat!("Sweep ", env!("CARGO_PKG_VERSION"));
+const VERSION: &str = concat!("SDK Sweep ", env!("CARGO_PKG_VERSION"));
 /// Made by `assets/make_licenses.py`.
 const LICENSES: &str = include_str!("../assets/licenses.txt");
 
@@ -84,7 +84,7 @@ const FAQ: [(&str, &str); 8] = [
     ),
     (
         "What does Keep do?",
-        "Sweep never suggests or cleans an item that you keep. You find them all under Settings, Keep list.",
+        "SDK Sweep never suggests or cleans an item that you keep. You find them all under Settings, Keep list.",
     ),
     (
         "Why does a project count as idle?",
@@ -429,13 +429,13 @@ impl Sweep {
             cx,
         );
         vec![
-            block("Drives", "Sweep looks for developer files on the drives that are on.").children(rows).into_any_element(),
+            block("Drives", "SDK Sweep looks for developer files on the drives that are on.").children(rows).into_any_element(),
             self.folders(
-                block("Folders to skip", "Sweep never looks inside these. Good for games, videos and backups."),
+                block("Folders to skip", "SDK Sweep never looks inside these. Good for games, videos and backups."),
                 List::Skip,
                 cx,
             ),
-            setting("Scan when Sweep opens", "Until a new scan is done, you see the last result.", startup),
+            setting("Scan when SDK Sweep opens", "Until a new scan is done, you see the last result.", startup),
         ]
     }
 
@@ -514,13 +514,13 @@ impl Sweep {
         );
         vec![
             self.folders(
-                block("Project folders", "Tell Sweep where you keep your projects, so it does not have to guess."),
+                block("Project folders", "Tell SDK Sweep where you keep your projects, so it does not have to guess."),
                 List::Projects,
                 cx,
             ),
             setting(
                 "Also look for projects elsewhere",
-                "Sweep guesses from folder names and files on the drives it scans.",
+                "SDK Sweep guesses from folder names and files on the drives it scans.",
                 knob,
             ),
             setting("Call a project idle after", format!("Nothing in it changed for that long. {now}"), months),
@@ -538,7 +538,7 @@ impl Sweep {
             cx,
         );
         vec![
-            setting("Open Sweep with", "The group you see first.", view),
+            setting("Open SDK Sweep with", "The group you see first.", view),
             setting(
                 "Hide small items",
                 "They stay in the totals, and each group says how many are hidden. Hidden items are never chosen for \
@@ -603,7 +603,7 @@ impl Sweep {
             .pt(px(18.))
             .pb(px(12.))
             .text_color(mute())
-            .child("Items you marked as Keep. Sweep still shows them, but never suggests or cleans them.")
+            .child("Items you marked as Keep. SDK Sweep still shows them, but never suggests or cleans them.")
             .into_any_element();
         let paths = match &self.keeps {
             Ok(keeps) => keeps.paths(),
@@ -751,7 +751,7 @@ impl Sweep {
                 div()
                     .flex_1()
                     .min_w_0()
-                    .child(tight("Sweep", 34., LIGHT, -0.03))
+                    .child(tight("SDK Sweep", 34., LIGHT, -0.03))
                     .child(div().mt(px(4.)).text_color(mute()).child(concat!("Version ", env!("CARGO_PKG_VERSION")))),
             )
             .child(self.copier("copy-version", "Copy version", VERSION, cx));

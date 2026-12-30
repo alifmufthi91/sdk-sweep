@@ -229,7 +229,7 @@ impl Sweep {
                 "Safe to clean" => "Downloaded or built again when needed",
                 "Review first" => "Look at each one before you choose it",
                 "Uninstall instead" => "Better removed with its own uninstaller",
-                _ => "Sweep does not remove these",
+                _ => "SDK Sweep does not remove these",
             }
             .into(),
             Grouping::Project => {
@@ -556,7 +556,7 @@ impl Sweep {
         let (status, mut why) = data::status(item, keeps);
         let kept = keeps.contains(&item.path);
         if kept {
-            why = "You keep this. Sweep never suggests or cleans it.".into();
+            why = "You keep this. SDK Sweep never suggests or cleans it.".into();
         }
         let view = cx.weak_entity();
         let back = move |_: &mut Window, cx: &mut App| {
@@ -647,7 +647,7 @@ impl Sweep {
                 let keep = button("keep", Kind::Quiet, label, move |_, cx| {
                     let _ = view.update(cx, |this, cx| this.keep(path.clone(), !kept, cx));
                 });
-                buttons.push(keep.tip("Sweep never cleans what you keep"));
+                buttons.push(keep.tip("SDK Sweep never cleans what you keep"));
             }
         }
         let path = item.path.clone();
@@ -700,14 +700,14 @@ impl Sweep {
         } else if self.grouping == Grouping::Project && any {
             (
                 "No project dependencies".into(),
-                "Sweep found no node_modules, Python virtual envs or build output in the places it scans. Other kinds \
+                "SDK Sweep found no node_modules, Python virtual envs or build output in the places it scans. Other kinds \
                  are under Category.",
                 "Show all categories",
             )
         } else {
             (
                 "Nothing to clean".into(),
-                "Sweep found no SDKs, caches or project dependencies in the places it scans. They build up as you \
+                "SDK Sweep found no SDKs, caches or project dependencies in the places it scans. They build up as you \
                  work, so scan again another time.",
                 "Scan again",
             )

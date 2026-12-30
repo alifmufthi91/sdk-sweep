@@ -432,7 +432,7 @@ fn an_unfinished_cleaning_is_found_and_is_not_called_safe() {
     let d = Dummy::new();
     d.file("app/.sweep-cleaning/0-node_modules/a", 2 * MB);
     let r = d.review();
-    assert_eq!(r.entries()[0].item().name, "Unfinished Sweep cleaning");
+    assert_eq!(r.entries()[0].item().name, "Unfinished SDK Sweep cleaning");
     assert!(matches!(r.entries()[0].method(), Method::Recycle), "{r:?}");
 }
 

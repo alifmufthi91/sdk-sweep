@@ -308,7 +308,7 @@ impl Sweep {
                         &self.scrolls.page,
                         div().px(px(24.)).py(px(4.)).children(rows).when(picks.is_empty(), |d| {
                             d.child(div().py(px(18.)).text_color(mute()).child(
-                                "There is nothing to suggest. You decide what Sweep may suggest under Settings, Cleaning.",
+                                "There is nothing to suggest. You decide what SDK Sweep may suggest under Settings, Cleaning.",
                             ))
                         }),
                     )),
@@ -572,10 +572,10 @@ impl Sweep {
                 match stays {
                     // The same reason needn't be given twice.
                     Some(stays) if stays == why => {}
-                    Some(stays) => body.push(quiet(format!("Sweep can't remove it either: {stays}"))),
+                    Some(stays) => body.push(quiet(format!("SDK Sweep can't remove it either: {stays}"))),
                     None => {
                         body.push(quiet(
-                            "Sweep can move the whole folder to the Recycle Bin. You can restore it from the history \
+                            "SDK Sweep can move the whole folder to the Recycle Bin. You can restore it from the history \
                              until you empty the bin."
                                 .into(),
                         ));
@@ -703,7 +703,7 @@ fn restored(history: &History, run: &Run, past: &Past) -> bool {
 fn tell(outcome: Option<&Outcome>) -> (String, String, Option<String>) {
     let none = String::new;
     match outcome {
-        None => (none(), "Cut off".into(), Some("Sweep ended while it was working on this.".into())),
+        None => (none(), "Cut off".into(), Some("SDK Sweep ended while it was working on this.".into())),
         Some(Outcome::Deleted { bytes }) => (size_label(*bytes), "Deleted for good".into(), None),
         Some(Outcome::Uninstalled { bytes }) => (size_label(*bytes), "Uninstalled".into(), None),
         Some(Outcome::Restored { bytes }) => (size_label(*bytes), "Restored".into(), None),

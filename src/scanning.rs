@@ -83,7 +83,7 @@ impl Sweep {
             .child(tight("See what your tools left behind", 60., LIGHT, -0.045))
             .child(
                 div().mt(px(16.)).w(px(560.)).text_size(px(16.)).line_height(px(24.)).text_color(mute()).child(
-                    "Sweep looks through this PC for SDKs, caches and project dependencies. Scanning only looks. \
+                    "SDK Sweep looks through this PC for SDKs, caches and project dependencies. Scanning only looks. \
                      Nothing is removed until you choose it and review it.",
                 ),
             )
@@ -98,7 +98,7 @@ impl Sweep {
             )))
             .children(self.problem.clone().map(|p| div().mt(px(14.)).text_color(rgb(ui::WARN)).child(p)))
             .child(div().mt(px(fit.pick(44., 28.))).child(tube))
-            .child(div().mt(px(fit.pick(36., 20.))).font_weight(MEDIUM).child("What Sweep looks for"))
+            .child(div().mt(px(fit.pick(36., 20.))).font_weight(MEDIUM).child("What SDK Sweep looks for"))
             .child(div().mt(px(14.)).flex().flex_wrap().gap_x(px(24.)).gap_y(px(12.)).children(kinds))
             .into_any_element()
     }
