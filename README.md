@@ -1,4 +1,8 @@
-# SDK Sweep
+<p align="center">
+  <img src="assets/icon.png" alt="SDK Sweep icon" width="128" height="128">
+</p>
+
+<h1 align="center">SDK Sweep</h1>
 
 A free desktop tool that finds the SDKs, package caches and project dependencies your development
 tools leave behind, shows how much space they take, and cleans what you choose.
