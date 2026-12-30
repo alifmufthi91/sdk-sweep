@@ -3,6 +3,8 @@
 A free Windows tool that finds the SDKs, package caches and project dependencies your development
 tools leave behind, shows how much space they take, and cleans what you choose.
 
+![All developer files by category, with the package caches open](docs/screenshots/browse.png)
+
 Nothing is chosen for you at the start, and nothing is removed before you have seen it on the
 Review page.
 
@@ -49,10 +51,14 @@ line in the list to see what is in it. Search finds names and paths. Every item 
 | Protected | SDK Sweep doesn't remove it |
 | Kept | You marked it as Keep |
 
+![Dependencies by project, with an idle project selected](docs/screenshots/projects.png)
+
 ### 3. Choose
 
 Tick single items, or press **Choose … safe to clean** for all safe ones in a group. If you only need
 space, press **Free up space…** and pick a goal. It suggests what you will miss least.
+
+![Free up space with a goal of 20 GB and seven suggested items](docs/screenshots/free-up-space.png)
 
 ### 4. Review and clean
 
@@ -62,6 +68,8 @@ Press **Review…** to see exactly what will happen:
 - **To the Recycle Bin** can be restored, but the space is free only after you empty the bin.
 
 **Leave out** takes an item off the list. Nothing is removed until you press **Clean**.
+
+![The Review page, with what is deleted for good and what goes to the Recycle Bin](docs/screenshots/review.png)
 
 ### More
 
