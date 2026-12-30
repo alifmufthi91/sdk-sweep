@@ -761,6 +761,11 @@ impl Sweep {
             }),
         );
         out.push(rows.track_scroll(self.list.clone()).flex_1().min_h_0().into_any_element());
+        if self.grouping == Grouping::Project
+            && let Some(project) = group.folders.first()
+        {
+            out.push(self.project_button(project.clone(), glass, cx));
+        }
         out
     }
 
@@ -829,6 +834,9 @@ impl Sweep {
             out.extend(inner.into_iter().take(6).map(small));
         }
         out.push(div().flex_1().into_any_element());
+        if let Some(project) = data::project(item) {
+            out.push(self.project_button(project, glass, cx));
+        }
         if let Err(e) = &self.keeps {
             out.push(small(format!("Cleaning is off, because the Keep list can't be read: {e}")));
         } else if status == Status::Uninstall {

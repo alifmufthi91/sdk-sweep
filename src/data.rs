@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-use sweep_clean::{Keeps, Status};
+use sweep_clean::{HOLDS_PROJECTS, Keeps, Status, WHOLE_PROJECT};
 use sweep_scan::{Category, Item, Report, is_within, size_label};
 
 use crate::projects::{Worked, idle};
@@ -68,8 +68,6 @@ pub fn status(item: &Item, keeps: &Keeps) -> (Status, String) {
 
 /// The top folder of the project an item belongs to. Only for project dependencies.
 pub fn project(item: &Item) -> Option<PathBuf> {
-    const HOLDS_PROJECTS: [&str; 7] =
-        ["projects", "repos", "code", "github", "workspace", "workspaces", "git"];
     if item.category != Category::ProjectDependencies {
         return None;
     }
@@ -92,6 +90,9 @@ pub fn project(item: &Item) -> Option<PathBuf> {
 /// A headline and a detail line for one item.
 pub fn names(item: &Item) -> (String, String) {
     let last = |p: &Path| p.file_name().map(|n| n.to_string_lossy().into_owned());
+    if item.name == WHOLE_PROJECT {
+        return (last(&item.path).unwrap_or_default(), item.name.clone());
+    }
     // Hundreds of folders are called node_modules, so say whose it is instead.
     let generic = item.category == Category::ProjectDependencies
         || ["node_modules", "Python virtual env", "PHP vendor", RUST_OUTPUT].contains(&&*item.name);

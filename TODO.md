@@ -2,15 +2,11 @@
 
 Most important first.
 
-## Next: clean more
+## Next
 
-1. [ ] Project dependencies: add an option to delete the whole project instead
-
-## Later
-
-2. [ ] Speed up scans by checking only what changed
-3. [ ] Check apps installed by winget
-4. [ ] Send screenshots of the app layouts to Claude Design for a later redesign
+1. [ ] Speed up scans by checking only what changed
+2. [ ] Check apps installed by winget
+3. [ ] Send screenshots of the app layouts to Claude Design for a later redesign
 
 ## Done
 
@@ -21,3 +17,4 @@ Most important first.
 - [x] Check apps installed by Chocolatey (2026-12-30)
 - [x] Move SDKs without an uninstaller to the Recycle Bin (2026-12-30)
 - [x] Count shared files across all chosen items (2026-12-30)
+- [x] Delete a whole project instead of its dependencies (2026-12-30)

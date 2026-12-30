@@ -8,10 +8,8 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use sweep_scan::Rules;
 
-use crate::copies::copy_refusal;
 use crate::history::Log;
-use crate::review::{Entry, Limits, Method, Review, examine, refusal};
-use crate::uninstall::Installed;
+use crate::review::{Entry, Kind, Limits, Method, Review, examine, refusal_for};
 use crate::{bin, facts, win};
 
 /// The rule for `LEFTOVER` finds this name.
@@ -76,6 +74,8 @@ pub fn clean(
         *progress.current.lock().unwrap_or_else(|e| e.into_inner()) = Some(entry.item.path.clone());
         let outcome = if progress.stopping() {
             skipped("Stopped before it.")
+        } else if !entry.losses.is_empty() && !review.losses_accepted {
+            skipped("It holds work that exists nowhere else, and you didn't agree to lose it.")
         } else {
             match recheck(entry, limits, &rules, large_for_good) {
                 Err(why) => skipped(why),
@@ -120,21 +120,17 @@ fn recheck<'a>(
         Method::TooBig if large_for_good => How::Delete,
         Method::TooBig => return Err("It doesn't fit in the Recycle Bin.".into()),
     };
-    let refused = if entry.copy {
-        // Something may have been installed there since the review.
-        copy_refusal(&entry.item, &Installed::read(), limits)
-    } else {
-        refusal(&entry.item, limits)
-    };
+    // Something may have been installed or marked since the review.
+    let refused = refusal_for(entry.kind, &entry.item, limits);
     if let Some(why) = refused {
         return Err(why);
     }
-    if entry.copy && !matches!(how, How::Recycle) {
-        return Err("SDKs are never deleted for good.".into());
+    if entry.kind != Kind::Cleanable && !matches!(how, How::Recycle) {
+        return Err("SDKs and projects are never deleted for good.".into());
     }
     let before = entry.seen.as_ref().ok_or("It was not checked.")?;
     // Not cancellable: stopping waits for the current item.
-    let (now, _) = examine(&entry.item, rules, &AtomicBool::new(false)).ok_or("Cancelled")??;
+    let (now, _) = examine(&entry.item, entry.kind, rules, &AtomicBool::new(false)).ok_or("Cancelled")??;
     if now.id != before.id {
         return Err("Another folder has taken its place since the review.".into());
     }

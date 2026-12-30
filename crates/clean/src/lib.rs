@@ -13,14 +13,18 @@
 //!   wasn't allowed for it.
 //! - Installed software is only removed by its own uninstaller. SDKs that have none can go
 //!   to the Recycle Bin, one at a time, but are never deleted for good.
+//! - Whole projects can go to the Recycle Bin, one at a time, but are never deleted for good.
+//!   If one holds work that exists nowhere else, the user has to agree to that first.
 //! - Every step is written to a log first. Without a log nothing is removed.
 
 mod bin;
 mod chocolatey;
 mod copies;
 mod facts;
+mod git;
 mod history;
 mod keep;
+mod project;
 mod remove;
 mod restore;
 mod review;
@@ -33,6 +37,7 @@ pub use chocolatey::{Chocolatey, Package};
 pub use copies::{copy_refusal, review_copy};
 pub use history::{History, Past, Run, history};
 pub use keep::Keeps;
+pub use project::{HOLDS_PROJECTS, WHOLE_PROJECT, project_refusal, review_project};
 pub use remove::{Outcome, Outcomes, Progress, clean};
 pub use restore::{can_restore, restore};
 pub use review::{Entry, Limits, Method, Review, refusal, review};

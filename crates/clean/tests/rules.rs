@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
-use sweep_clean::{Installed, Keeps, Limits, Method, Outcome, Outcomes, Past, Progress, Review, can_restore, clean, history, restore, review, review_copy};
+use sweep_clean::{Keeps, Limits, Method, Outcome, Outcomes, Past, Progress, Review, can_restore, clean, history, restore, review, review_copy, review_project};
 use sweep_scan::{Item, Options, Progress as ScanProgress, Rules, scan};
 
 const MB: usize = 1024 * 1024;
@@ -622,7 +622,7 @@ fn flutter(d: &Dummy) -> Item {
 }
 
 fn review_sdk(d: &Dummy, item: &Item) -> Review {
-    review_copy(item, &Installed::default(), &d.limits, &AtomicBool::new(false)).unwrap()
+    review_copy(item, &d.limits, &AtomicBool::new(false)).unwrap()
 }
 
 #[test]
@@ -718,4 +718,103 @@ fn what_an_earlier_removal_released_counts_for_the_next() {
     let done = d.clean(r);
     let given: u64 = done.iter().map(|o| match o.1 { Outcome::Deleted { bytes } => bytes, _ => 0 }).sum();
     assert_eq!((given, given / MB as u64), (expected, 6), "{done:?}");
+}
+
+/// A project in Git whose only commit is also in its remote.
+fn project(d: &Dummy) -> PathBuf {
+    d.file("work/shop/package.json", 2).file("work/shop/src/main.js", MB);
+    d.file("work/shop/node_modules/a/x", 2 * MB).file("work/remote/keep", 1);
+    let folder = d.path("work/shop");
+    fs::write(folder.join(".gitignore"), "node_modules/\n").unwrap();
+    let git = |folder: &Path, args: &[&str]| {
+        let out = Command::new("git")
+            .arg("-C")
+            .arg(folder)
+            .args(["-c", "user.name=Dummy", "-c", "user.email=dummy@example.com"])
+            .args(["-c", "commit.gpgsign=false", "-c", "init.defaultBranch=main"])
+            .args(args)
+            .env("GIT_CONFIG_GLOBAL", "NUL")
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{args:?}: {}", String::from_utf8_lossy(&out.stderr));
+    };
+    git(&d.path("work/remote"), &["init", "-q", "--bare"]);
+    git(&folder, &["init", "-q"]);
+    git(&folder, &["add", "."]);
+    git(&folder, &["commit", "-q", "-m", "first"]);
+    git(&folder, &["remote", "add", "origin", d.path("work/remote").to_str().unwrap()]);
+    git(&folder, &["push", "-q", "-u", "origin", "HEAD"]);
+    folder
+}
+
+fn review_of(d: &Dummy, project: &Path) -> Review {
+    review_project(project, &d.limits, &AtomicBool::new(false)).unwrap()
+}
+
+#[test]
+fn a_saved_project_goes_to_the_bin_and_comes_back() {
+    let d = Dummy::new();
+    let folder = project(&d);
+    let r = review_of(&d, &folder);
+    assert!(matches!(r.entries()[0].method(), Method::Recycle), "{r:?}");
+    assert!(r.entries()[0].losses().is_empty() && !r.needs_acceptance(), "{r:?}");
+    let done = d.clean_with(r, true);
+    assert!(matches!(done[0].1, Outcome::Recycled { .. }), "{done:?}");
+    assert!(!folder.exists() && d.path("work/remote/keep").exists());
+    let log = d.path("history.jsonl");
+    let past = history(&log).unwrap().runs[0].items[0].clone();
+    assert_eq!(past.name, "Whole project");
+    assert!(matches!(restore(&past, &d.limits, &log).unwrap(), Outcome::Restored { .. }));
+    assert!(review_of(&d, &folder).entries()[0].losses().is_empty(), "complete again");
+    d.precious_is_safe();
+}
+
+#[test]
+fn unsaved_work_needs_an_agreement() {
+    let d = Dummy::new();
+    let folder = project(&d);
+    d.file("work/shop/src/idea.js", 5);
+    let mut r = review_of(&d, &folder);
+    assert!(r.entries()[0].losses()[0].contains("1 change not committed"), "{r:?}");
+    assert!(r.needs_acceptance());
+    assert!(why(&d.clean_with(r.clone(), true)).contains("didn't agree"));
+    assert!(folder.join(r"src\idea.js").exists());
+    // Agreeing doesn't cover what is added afterwards.
+    r.accept_losses(true);
+    d.file("work/shop/src/another.js", 5);
+    assert!(why(&d.clean(r)).contains("changed since"));
+    let mut r = review_of(&d, &folder);
+    r.accept_losses(true);
+    let done = d.clean(r);
+    let Outcome::Recycled { place, .. } = &done[0].1 else { panic!("{done:?}") };
+    assert!(place.join(r"src\idea.js").exists());
+    empty_from_bin(place);
+}
+
+#[test]
+fn folders_that_are_no_single_project_are_refused() {
+    let mut d = Dummy::new();
+    let folder = project(&d);
+    // The folder around the projects, under its usual name.
+    fs::rename(d.path("work"), d.path("projects")).unwrap();
+    let folder = d.path("projects").join(folder.file_name().unwrap());
+    assert!(blocked(&review_of(&d, &d.path("projects"))).contains("several projects"));
+    assert!(blocked(&review_of(&d, &d.path("precious"))).contains("doesn't look like"));
+    let home = PathBuf::from(std::env::var("USERPROFILE").unwrap());
+    let everywhere = Limits::default();
+    for place in ["Documents", "Desktop", "Downloads", ""] {
+        let why = sweep_clean::project_refusal(&home.join(place), &everywhere);
+        assert!(why.is_some_and(|w| w.contains("personal")), "{place}");
+    }
+    // Something kept inside protects the whole project.
+    d.limits.keeps = Keeps::new(vec![folder.join("node_modules")]);
+    assert!(blocked(&review_of(&d, &folder)).contains("Keep"));
+    d.limits.keeps = Keeps::default();
+    let r = review_of(&d, &folder);
+    let open = File::options().read(true).share_mode(7).open(folder.join(r"src\main.js"));
+    assert!(why(&d.clean(r)).contains("in use"));
+    drop(open);
+    d.file("projects/shop/disk.vhdx", 5);
+    assert!(blocked(&review_of(&d, &folder)).contains("virtual disk"));
+    d.precious_is_safe();
 }

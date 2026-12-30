@@ -5,13 +5,15 @@ use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::time::{Duration, SystemTime};
 
 use sweep_scan::{
-    Item, Options, Progress as ScanProgress, Rules, Shared, is_within, may_share, scan,
+    Item, Options, Progress as ScanProgress, Rules, Shared, is_within, may_share, measure, scan,
     shared_between, together,
 };
 
 use crate::copies::{copy_refusal, copy_warnings};
 use crate::facts::{self, Facts};
+use crate::git;
 use crate::keep::Keeps;
+use crate::project::project_refusal;
 use crate::status::{RUST_OUTPUT, confirmed, own_files, status};
 use crate::tools::{self, Tool};
 use crate::uninstall::Installed;
@@ -44,8 +46,20 @@ pub struct Entry {
     pub(crate) method: Method,
     pub(crate) warnings: Vec<String>,
     pub(crate) seen: Option<Seen>,
+    pub(crate) kind: Kind,
+    /// Work that exists nowhere else.
+    pub(crate) losses: Vec<String>,
+}
+
+/// What an entry is, which decides the rules for it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Kind {
+    /// A cache, build output or dependencies.
+    Cleanable,
     /// An SDK without an uninstaller, see `copies`.
-    pub(crate) copy: bool,
+    Copy,
+    /// A whole project, see `project`.
+    Project,
 }
 
 /// What was there at the time of the review.
@@ -76,6 +90,13 @@ impl Entry {
     pub fn freed(&self) -> u64 {
         self.seen.as_ref().map_or(self.item.freed, |s| s.freed)
     }
+    /// Work that exists nowhere else. If there is any, cleaning needs [`Review::accept_losses`].
+    pub fn losses(&self) -> &[String] {
+        &self.losses
+    }
+    pub fn whole_project(&self) -> bool {
+        self.kind == Kind::Project
+    }
     pub fn blocked(&self) -> bool {
         matches!(self.method, Method::Blocked(_))
     }
@@ -86,6 +107,7 @@ impl Entry {
 pub struct Review {
     pub(crate) entries: Vec<Entry>,
     pub(crate) shared: Vec<Shared>,
+    pub(crate) losses_accepted: bool,
 }
 
 impl Review {
@@ -98,6 +120,17 @@ impl Review {
         let entries: Vec<&Entry> = self.entries.iter().filter(|e| chosen(e)).collect();
         let alone: u64 = entries.iter().map(|e| e.freed()).sum();
         alone + together(&self.shared, |path| entries.iter().any(|e| e.item.path == path))
+    }
+    /// Records whether the user agreed to lose what [`Entry::losses`] lists.
+    pub fn accept_losses(&mut self, accepted: bool) {
+        self.losses_accepted = accepted;
+    }
+    pub fn losses_accepted(&self) -> bool {
+        self.losses_accepted
+    }
+    /// Whether something in it still needs [`Review::accept_losses`].
+    pub fn needs_acceptance(&self) -> bool {
+        !self.losses_accepted && self.entries.iter().any(|e| !e.blocked() && !e.losses.is_empty())
     }
     /// Leaves an item out.
     pub fn remove(&mut self, path: &Path) {
@@ -152,10 +185,20 @@ pub(crate) fn out_of_bounds(item: &Item, limits: &Limits) -> Option<String> {
     None
 }
 
+/// Why an item of some kind can't go, as far as that shows without looking into it.
+pub(crate) fn refusal_for(kind: Kind, item: &Item, limits: &Limits) -> Option<String> {
+    match kind {
+        Kind::Cleanable => refusal(item, limits),
+        Kind::Copy => copy_refusal(item, &Installed::read(), limits),
+        Kind::Project => project_refusal(&item.path, limits),
+    }
+}
+
 /// Checks the folder itself: that it is where it says, is still what the scan found
 /// and holds nothing of the user's own.
 pub(crate) fn examine(
     item: &Item,
+    kind: Kind,
     rules: &Rules,
     cancel: &AtomicBool,
 ) -> Option<Result<(Seen, Vec<String>), String>> {
@@ -180,7 +223,8 @@ pub(crate) fn examine(
         return Some(Err("It can't be opened.".into()));
     };
     let own = own_files(item, &entries);
-    if !own.is_empty() {
+    // A project is nothing but the user's own files.
+    if !own.is_empty() && kind != Kind::Project {
         let list = own.iter().take(3).cloned().collect::<Vec<_>>().join(", ");
         return Some(Err(format!("It also holds files that look like your own: {list}")));
     }
@@ -195,6 +239,10 @@ pub(crate) fn examine(
     if facts.unreadable > 0 {
         return Some(Err("Parts of it can't be read, so it can't be checked.".into()));
     }
+    if kind == Kind::Project {
+        let space = measure(&item.path, &ScanProgress::default())?;
+        return Some(Ok((Seen { facts, id, bytes: space.bytes, freed: space.freed }, entries)));
+    }
     let options = Options { roots: vec![item.path.clone()], include_windows: false };
     let again = scan(rules, &options, &ScanProgress::default())?;
     let Some(found) = again.items.into_iter().find(|i| {
@@ -207,15 +255,15 @@ pub(crate) fn examine(
 
 /// Checks the chosen items and says what would happen to each. `None` if cancelled.
 pub fn review(items: &[Item], limits: &Limits, cancel: &AtomicBool) -> Option<Review> {
-    review_with(items, limits, cancel, None)
+    review_with(items, limits, cancel, Kind::Cleanable)
 }
 
-/// With `copies`, the items are SDKs without an uninstaller instead of things to clean.
+/// Reviews items under the rules for their kind.
 pub(crate) fn review_with(
     items: &[Item],
     limits: &Limits,
     cancel: &AtomicBool,
-    copies: Option<&Installed>,
+    kind: Kind,
 ) -> Option<Review> {
     let rules = Rules::built_in();
     let programs = win::running_programs();
@@ -227,26 +275,26 @@ pub(crate) fn review_with(
             method: Method::Recycle,
             warnings: Vec::new(),
             seen: None,
-            copy: copies.is_some(),
+            kind,
+            losses: Vec::new(),
         };
         let overlaps = entries.iter().any(|e| {
             is_within(&item.path, &e.item.path) || is_within(&e.item.path, &item.path)
         });
-        let refused = match copies {
-            Some(installed) => copy_refusal(item, installed, limits),
-            None => refusal(item, limits),
-        };
+        let refused = refusal_for(kind, item, limits);
         let checked = match refused {
             Some(why) => Err(why),
             None if overlaps => Err("It overlaps another chosen item.".into()),
-            None => examine(item, &rules, cancel)?,
+            None => examine(item, kind, &rules, cancel)?,
         };
         match checked {
             Err(why) => entry.method = Method::Blocked(why),
             Ok((seen, names)) => {
                 let facts = &seen.facts;
-                if entry.copy {
-                    entry.warnings = copy_warnings(item);
+                match kind {
+                    Kind::Cleanable => {}
+                    Kind::Copy => entry.warnings = copy_warnings(item),
+                    Kind::Project => entry.losses = git::losses(&item.path),
                 }
                 if item.name == RUST_OUTPUT {
                     let programs = facts::finished_programs(&item.path);
@@ -270,7 +318,7 @@ pub(crate) fn review_with(
                 if facts.online > 0 {
                     entry.warnings.push("Has files that are only online, and deletes them there".into());
                 }
-                entry.method = if !entry.copy && confirmed(item, &names) {
+                entry.method = if kind == Kind::Cleanable && confirmed(item, &names) {
                     tools::command(item).map_or(Method::Delete, Method::Command)
                 } else {
                     let drive = win::drive_of(&item.path).unwrap_or_default();
@@ -279,11 +327,17 @@ pub(crate) fn review_with(
                     if facts.bytes < *left {
                         *left -= facts.bytes;
                         Method::Recycle
-                    } else if entry.copy {
-                        let why = "It doesn't fit in the Recycle Bin, and Sweep never deletes SDKs for good.";
-                        Method::Blocked(why.into())
                     } else {
-                        Method::TooBig
+                        match kind {
+                            Kind::Cleanable => Method::TooBig,
+                            Kind::Copy => Method::Blocked(
+                                "It doesn't fit in the Recycle Bin, and Sweep never deletes SDKs for good."
+                                    .into(),
+                            ),
+                            Kind::Project => Method::Blocked(
+                                "It doesn't fit in the Recycle Bin. Clean its dependencies first.".into(),
+                            ),
+                        }
                     }
                 };
                 entry.seen = Some(seen);
@@ -297,7 +351,7 @@ pub(crate) fn review_with(
         return None;
     }
     let shared = shared_between(&sharing, &ScanProgress::default())?;
-    Some(Review { entries, shared })
+    Some(Review { entries, shared, losses_accepted: false })
 }
 
 #[cfg(test)]

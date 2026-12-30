@@ -12,6 +12,7 @@ treemap and cleans what you choose.
 | All tests (they only touch dummy folders) | `cargo test --workspace` |
 | Release version and installer, in `dist` | `powershell -File installer\build.ps1` |
 | See how real folders would be cleaned, without cleaning | `cargo run -p sweep-clean --example plan` |
+| See what deleting each project would lose | `cargo run -p sweep-clean --example projects -- C:\some\projects` |
 | See which cleaned items could be restored | `cargo run -p sweep-clean --example restorable` |
 | Put a cleaned folder back | `cargo run -p sweep-clean --example restore -- C:\some\folder` |
 | See which uninstallers belong to installed SDKs | `cargo run -p sweep-clean --example uninstallers` |

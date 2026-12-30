@@ -13,7 +13,8 @@ use glassloom::gpui::{
     relative, rgb, uniform_list,
 };
 use sweep_clean::{
-    Entry, Installed, Limits, Method, Outcome, Outcomes, Progress, Review, clean, review, review_copy,
+    Entry, Limits, Method, Outcome, Outcomes, Progress, Review, clean, review, review_copy,
+    review_project,
 };
 use sweep_scan::{Item, size_label};
 
@@ -147,9 +148,64 @@ impl Sweep {
     pub fn start_copy_review(&mut self, item: Item, cx: &mut Context<Self>) {
         self.screen = None;
         let check = move |limits: &Limits, cancel: &AtomicBool| {
-            review_copy(&item, &Installed::read(), limits, cancel)
+            review_copy(&item, limits, cancel)
         };
         self.check(1, check, cx);
+    }
+
+    /// Reviews moving a whole project to the Recycle Bin.
+    pub fn start_project_review(&mut self, project: PathBuf, cx: &mut Context<Self>) {
+        self.screen = None;
+        let check =
+            move |limits: &Limits, cancel: &AtomicBool| review_project(&project, limits, cancel);
+        self.check(1, check, cx);
+    }
+
+    /// The button that starts it, below a project or something that belongs to one.
+    pub fn project_button(&self, project: PathBuf, glass: Glass, cx: &mut Context<Self>) -> AnyElement {
+        let view = cx.weak_entity();
+        let start = move |_: &mut Window, cx: &mut App| {
+            let _ = view.update(cx, |this, cx| this.start_project_review(project.clone(), cx));
+        };
+        let button = glass.button("delete-project", "Delete whole project…", 180., 30., start);
+        let ready = self.running.is_none() && self.keeps.is_ok();
+        div().mx(px(-8.)).flex().child(button.disabled(!ready)).into_any_element()
+    }
+
+    /// What would be lost with a project, and the box to agree to that.
+    fn losses(&self, review: &Review, ink: Rgba, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        const MOST: usize = 5;
+        let losses: Vec<String> = review.entries().iter().flat_map(|e| e.losses()).cloned().collect();
+        if losses.is_empty() {
+            return vec![small("Everything in it is committed and pushed, as far as Git knows.")];
+        }
+        let mut out = vec![heading("Exists nowhere else, once the Recycle Bin is emptied")];
+        out.extend(losses.iter().take(MOST).map(|l| div().child(l.clone()).into_any_element()));
+        if losses.len() > MOST {
+            out.push(small(format!("And {} more", losses.len() - MOST)));
+        }
+        let view = cx.weak_entity();
+        let change = move |on, _: &mut Window, cx: &mut App| {
+            let _ = view.update(cx, |this, cx| {
+                if let Some(Screen::Ready { review, .. }) = &mut this.screen {
+                    review.accept_losses(on);
+                }
+                cx.notify();
+            });
+        };
+        let text = "I don't need this work any more";
+        let check = GlassCheckbox::new("losses", text, review.losses_accepted(), change);
+        out.push(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(10.))
+                .py(px(8.))
+                .child(outlined(ink).child(check.labels_hidden(true)))
+                .child(text)
+                .into_any_element(),
+        );
+        out
     }
 
     /// Runs a review and shows it.
@@ -361,7 +417,12 @@ impl Sweep {
                 // Files shared between both only come back once the bin is emptied as well.
                 let all = sum(review, |e| fate(e, *large) != Fate::Stays);
                 bin.1 = all.1 - good.1;
-                content.push(big("Review before cleaning".into()));
+                let project = review.entries().iter().any(|e| e.whole_project() && !e.blocked());
+                content.push(big(if project {
+                    "Delete the whole project?".into()
+                } else {
+                    "Review before cleaning".into()
+                }));
                 let mut lines = Vec::new();
                 if good.0 > 0 {
                     lines.push(format!("Deleted for good: {}", count(good.0, good.1)));
@@ -375,7 +436,18 @@ impl Sweep {
                 }
                 content.extend(lines.into_iter().map(|l| div().child(l).into_any_element()));
                 content.push(rule(ink));
-                content.push(self.entries(review, *large, ink, window, cx));
+                let entries = self.entries(review, *large, ink, window, cx);
+                if project {
+                    // Only one entry, so what would be lost fits right below it.
+                    content.push(
+                        div().h(px(70.)).flex_none().flex().flex_col().child(entries).into_any_element(),
+                    );
+                    content.push(div().h(px(10.)).into_any_element());
+                    content.extend(self.losses(review, ink, cx));
+                    content.push(div().flex_1().into_any_element());
+                } else {
+                    content.push(entries);
+                }
                 let big_ones = sum(review, |e| matches!(e.method(), Method::TooBig));
                 if big_ones.0 > 0 {
                     let text = format!(
@@ -405,10 +477,17 @@ impl Sweep {
                 let total = (good.0 + bin.0, good.1 + bin.1);
                 let close = press(Self::close_cleaning);
                 buttons.push(glass.button("cancel", "Cancel", 100., 34., close).into_any_element());
-                let label = format!("Clean {}", count(total.0, total.1));
+                let label = if project {
+                    format!("Delete project, {}", size_label(total.1))
+                } else {
+                    format!("Clean {}", count(total.0, total.1))
+                };
                 let start = press(Self::start_cleaning);
                 buttons.push(
-                    glass.action("clean", label, 230., start).disabled(total.0 == 0).into_any_element(),
+                    glass
+                        .action("clean", label, 230., start)
+                        .disabled(total.0 == 0 || review.needs_acceptance())
+                        .into_any_element(),
                 );
             }
             Screen::Working { review, large, progress } => {
@@ -536,7 +615,8 @@ impl Sweep {
             cx.processor(move |this, range: Range<usize>, window, cx| {
                 let Some(cleaning) = &this.screen else { return Vec::new() };
                 let Some((review, _)) = cleaning.review() else { return Vec::new() };
-                let choosing = matches!(cleaning, Screen::Ready { .. });
+                let project = review.entries().iter().any(|e| e.whole_project());
+                let choosing = matches!(cleaning, Screen::Ready { .. }) && !project;
                 let room = width - SIDE - if choosing { REMOVE } else { 0. } - 30.;
                 order[range]
                     .iter()

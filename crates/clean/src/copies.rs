@@ -5,7 +5,7 @@ use std::sync::atomic::AtomicBool;
 
 use sweep_scan::{Category, Item, is_within};
 
-use crate::review::{Limits, Review, off_limits, out_of_bounds, review_with};
+use crate::review::{Kind, Limits, Review, off_limits, out_of_bounds, review_with};
 use crate::status::{Status, status};
 use crate::uninstall::{Installed, installed_here, uninstallers};
 
@@ -68,13 +68,8 @@ pub(crate) fn copy_warnings(item: &Item) -> Vec<String> {
 }
 
 /// Like [`crate::review`], for one SDK without an uninstaller.
-pub fn review_copy(
-    item: &Item,
-    installed: &Installed,
-    limits: &Limits,
-    cancel: &AtomicBool,
-) -> Option<Review> {
-    review_with(std::slice::from_ref(item), limits, cancel, Some(installed))
+pub fn review_copy(item: &Item, limits: &Limits, cancel: &AtomicBool) -> Option<Review> {
+    review_with(std::slice::from_ref(item), limits, cancel, Kind::Copy)
 }
 
 #[cfg(test)]

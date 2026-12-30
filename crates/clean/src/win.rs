@@ -25,7 +25,10 @@ use windows::Win32::System::Threading::{
     INFINITE, OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
     WaitForSingleObject,
 };
+use windows::Win32::System::Com::CoTaskMemFree;
 use windows::Win32::UI::Shell::{
+    FOLDERID_Desktop, FOLDERID_Documents, FOLDERID_Downloads, FOLDERID_Music, FOLDERID_Pictures,
+    FOLDERID_Profile, FOLDERID_Videos, KNOWN_FOLDER_FLAG, SHGetKnownFolderPath,
     SEE_MASK_NOASYNC, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW, SHQUERYRBINFO, SHQueryRecycleBinW,
     ShellExecuteExW,
 };
@@ -248,6 +251,30 @@ pub fn pythons() -> Vec<PathBuf> {
         }
     }
     found
+}
+
+/// Documents, Desktop and the like, wherever the user moved them.
+pub fn personal_folders() -> Vec<PathBuf> {
+    let all = [
+        FOLDERID_Documents,
+        FOLDERID_Desktop,
+        FOLDERID_Downloads,
+        FOLDERID_Pictures,
+        FOLDERID_Music,
+        FOLDERID_Videos,
+        FOLDERID_Profile,
+    ];
+    all.iter()
+        .filter_map(|id| {
+            // SAFETY: the returned string is copied and then freed once.
+            unsafe {
+                let name = SHGetKnownFolderPath(id, KNOWN_FOLDER_FLAG(0), None).ok()?;
+                let path = name.to_string().ok().map(PathBuf::from);
+                CoTaskMemFree(Some(name.0.cast()));
+                path
+            }
+        })
+        .collect()
 }
 
 /// Whether new files can be put into a folder without administrator rights.
