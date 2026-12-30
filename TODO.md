@@ -4,9 +4,8 @@ Most important first.
 
 ## Next
 
-1. [ ] Delete the demo folder `C:\Demo` (made-up test data): `Remove-Item -Recurse -Force C:\Demo`
-2. [ ] Speed up scans by checking only what changed
-3. [ ] Check apps installed by winget
+1. [ ] Speed up scans by checking only what changed
+2. [ ] Check apps installed by winget
 
 ## Later
 
@@ -27,3 +26,4 @@ Most important first.
 - [x] Delete a whole project instead of its dependencies (2026-12-30)
 - [x] Send screenshots of all screens to Claude Design (2026-12-30)
 - [x] New design from Claude Design, without settings (2026-12-30)
+- [x] Delete the demo folder (2026-12-30)
