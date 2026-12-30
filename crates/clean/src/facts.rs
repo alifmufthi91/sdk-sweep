@@ -26,6 +26,51 @@ pub fn entries(folder: &Path) -> io::Result<Vec<String>> {
         .collect()
 }
 
+/// Programs and installers someone may want to keep from a Rust build folder: those of
+/// release builds and of packaging tools. Debug builds are made again all the time.
+pub fn finished_programs(target: &Path) -> Vec<String> {
+    const PACKAGES: [&str; 4] = ["bundle", "dist", "wix", "installer"];
+    let folders = |p: &Path| -> Vec<PathBuf> {
+        let list = fs::read_dir(p).into_iter().flatten().flatten();
+        // False for links, so they are not followed.
+        list.filter(|e| e.file_type().is_ok_and(|t| t.is_dir())).map(|e| e.path()).collect()
+    };
+    let named = |p: &Path, names: &[&str]| {
+        p.file_name().is_some_and(|n| names.iter().any(|x| n.eq_ignore_ascii_case(x)))
+    };
+    let mut found = Vec::new();
+    let mut collect = |folder: &Path, kinds: &[&str]| {
+        for entry in fs::read_dir(folder).into_iter().flatten().flatten() {
+            let path = entry.path();
+            let fits = path.extension().is_some_and(|x| kinds.iter().any(|k| x.eq_ignore_ascii_case(k)));
+            if fits && entry.file_type().is_ok_and(|t| t.is_file()) {
+                found.push(entry.file_name().to_string_lossy().into_owned());
+            }
+        }
+    };
+    // target/release, or target/<platform>/release.
+    let top = folders(target);
+    let below: Vec<PathBuf> = top.iter().flat_map(|p| folders(p)).collect();
+    let mut packages: Vec<PathBuf> = Vec::new();
+    for folder in top.iter().chain(&below) {
+        if folder.join(".fingerprint").is_dir() && !named(folder, &["debug"]) {
+            collect(folder, &["exe"]);
+        }
+        if named(folder, &PACKAGES) {
+            packages.push(folder.clone());
+        } else if below.contains(folder) {
+            packages.extend(folders(folder).into_iter().filter(|p| named(p, &PACKAGES)));
+        }
+    }
+    while let Some(folder) = packages.pop() {
+        collect(&folder, &["exe", "msi", "msix", "appx"]);
+        packages.extend(folders(&folder));
+    }
+    found.sort();
+    found.dedup();
+    found
+}
+
 /// A program or library below `folder` that is loaded right now. Windows lets a folder be
 /// moved while its programs run, but refuses to open their files for writing.
 pub fn loaded(folder: &Path) -> Option<PathBuf> {

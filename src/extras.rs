@@ -3,10 +3,11 @@ use std::ops::Range;
 use std::path::PathBuf;
 
 use glassloom::gpui::{
-    AnyElement, App, Context, FontWeight, Hsla, Rgba, Window, div, prelude::*, px, uniform_list,
+    AnyElement, App, Context, FontWeight, Hsla, Rgba, SharedString, Window, div, prelude::*, px, uniform_list,
 };
 use sweep_clean::{
-    History, Installed, Outcome, Uninstaller, history, local_time, uninstall, uninstallers,
+    History, Installed, Outcome, Past, Uninstaller, can_restore, history, local_time, restore,
+    uninstall, uninstallers,
 };
 use sweep_scan::{Item, size_label};
 
@@ -57,6 +58,8 @@ struct Line {
     size: String,
     result: String,
     strong: bool,
+    /// Set if it can be put back from the Recycle Bin.
+    restore: Option<Past>,
 }
 
 type Parts = (Vec<AnyElement>, Vec<AnyElement>);
@@ -91,6 +94,19 @@ impl Sweep {
             None => Err("there is no folder for it".into()),
         };
         self.show(Extra::History(read), cx);
+    }
+
+    /// Only the buttons in the history call this.
+    fn restore(&mut self, past: &Past, cx: &mut Context<Self>) {
+        let (Some(limits), Some(folder)) = (self.limits(), store::folder()) else { return };
+        if let Err(e) = restore(past, &limits, &folder.join("history.jsonl")) {
+            let text = format!("Nothing was restored, because it can't be written to: {e}");
+            self.show(Extra::History(Err(text)), cx);
+            return;
+        }
+        // Shows the result as the newest entry.
+        self.show_history(cx);
+        self.start_scan(Some(("what was restored".into(), vec![past.path.clone()])), cx);
     }
 
     fn ask_uninstall(&mut self, path: PathBuf, cx: &mut Context<Self>) {
@@ -392,6 +408,7 @@ impl Sweep {
                     size: size_label(pick.freed),
                     result: String::new(),
                     strong: false,
+                    restore: None,
                 })
             }
             Extra::History(Ok(history)) => {
@@ -399,11 +416,13 @@ impl Sweep {
                 for run in &history.runs {
                     if left == 0 {
                         let (gone, bin) = run.bytes();
+                        let restored = |p: &Past| matches!(p.outcome, Some(Outcome::Restored { .. }));
+                        let restored = run.items.iter().any(restored);
                         return Some(Line {
                             title: local_time(run.started),
                             path: items(run.items.len()),
                             note: String::new(),
-                            size: if gone > 0 || bin == 0 {
+                            size: if gone > 0 || (bin == 0 && !restored) {
                                 format!("{} deleted", size_label(gone))
                             } else {
                                 String::new()
@@ -414,6 +433,7 @@ impl Sweep {
                                 String::new()
                             },
                             strong: true,
+                            restore: None,
                         });
                     }
                     left -= 1;
@@ -426,6 +446,10 @@ impl Sweep {
                             size,
                             result,
                             strong: false,
+                            restore: self
+                                .limits()
+                                .is_some_and(|l| can_restore(past, &l))
+                                .then(|| past.clone()),
                         });
                     }
                     left -= run.items.len();
@@ -440,16 +464,27 @@ impl Sweep {
         const SIDE: f32 = 260.;
         const INDENT: f32 = 18.;
         let room =
-            f32::from(window.viewport_size().width) - 2. * MARGIN - 2. * 28. - SIDE - INDENT - 10.;
+            f32::from(window.viewport_size().width) - 2. * MARGIN - 2. * 28. - SIDE - INDENT - 96.;
         let rows = uniform_list(
             "lines",
             count,
-            cx.processor(move |this, range: Range<usize>, window, _| {
+            cx.processor(move |this, range: Range<usize>, window, cx| {
                 range
-                    .filter_map(|n| this.line(n))
-                    .map(|line| {
+                    .filter_map(|n| Some((n, this.line(n)?)))
+                    .map(|(n, line)| {
                         let short = |text, size| map::shorten(text, room, size, window);
                         let title = map::shorten(line.title, room * 0.93, TEXT, window);
+                        let restore = line.restore.map(|past| {
+                            let id = SharedString::from(format!("restore {n}"));
+                            let view = cx.weak_entity();
+                            let press = move |_: &mut Window, cx: &mut App| {
+                                let _ = view.update(cx, |this, cx| this.restore(&past, cx));
+                            };
+                            let glass = Glass { strength: 0., solid: this.settings.solid };
+                            glass
+                                .button(id, "Restore", 76., 28., press)
+                                .disabled(this.running.is_some())
+                        });
                         div()
                             .h(px(66.))
                             .w_full()
@@ -479,6 +514,7 @@ impl Sweep {
                                     .child(line.size)
                                     .child(div().text_size(px(SMALL)).child(line.result)),
                             )
+                            .children(restore)
                     })
                     .collect::<Vec<_>>()
             }),
@@ -496,13 +532,14 @@ fn tell(outcome: Option<&Outcome>) -> (String, String, String) {
         None => (none(), "Cut off".into(), "Sweep ended while it was working on this.".into()),
         Some(Outcome::Deleted { bytes }) => (size_label(*bytes), "Deleted".into(), none()),
         Some(Outcome::Uninstalled { bytes }) => (size_label(*bytes), "Uninstalled".into(), none()),
+        Some(Outcome::Restored { bytes }) => (size_label(*bytes), "Restored".into(), none()),
         Some(Outcome::Partly { bytes, why }) => {
             (size_label(*bytes), "Partly deleted".into(), why.clone())
         }
         Some(Outcome::Skipped { why }) => (none(), "Not cleaned".into(), why.clone()),
         Some(Outcome::Recycled { bytes, place }) => {
             let now = if place.exists() {
-                "In the Recycle Bin, can be restored there"
+                "In the Recycle Bin"
             } else {
                 "No longer in the Recycle Bin"
             };

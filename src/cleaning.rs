@@ -425,6 +425,7 @@ impl Sweep {
                             left += 1;
                         }
                         Outcome::Skipped { .. } => left += 1,
+                        Outcome::Restored { .. } => {}
                     }
                 }
                 content.push(big(format!("{} deleted", size_label(freed))));
@@ -597,6 +598,7 @@ fn describe(cleaning: &Screen, entry: &Entry, large: bool) -> (String, String) {
             Outcome::Partly { bytes, why } => {
                 (format!("{} deleted, the rest stays", size_label(*bytes)), why.clone())
             }
+            Outcome::Restored { .. } => ("Restored".into(), String::new()),
             Outcome::Uninstalled { .. } => ("Uninstalled".into(), String::new()),
             Outcome::Skipped { why } => ("Not cleaned".into(), why.clone()),
         })

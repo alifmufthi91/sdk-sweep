@@ -7,8 +7,6 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
-use sweep_scan::Item;
-
 use crate::remove::Outcome;
 
 #[derive(Serialize, Deserialize)]
@@ -40,20 +38,26 @@ impl Log {
         Ok(Self { file: OpenOptions::new().create(true).append(true).open(path)?, run: now() })
     }
 
-    pub fn start(&mut self, item: &Item) -> io::Result<()> {
-        self.line(item, "start", None)
+    pub fn start(&mut self, path: &Path, name: &str) -> io::Result<()> {
+        self.line(path, name, "start", None)
     }
 
-    pub fn end(&mut self, item: &Item, outcome: &Outcome) -> io::Result<()> {
-        self.line(item, "end", Some(outcome.clone()))
+    pub fn end(&mut self, path: &Path, name: &str, outcome: &Outcome) -> io::Result<()> {
+        self.line(path, name, "end", Some(outcome.clone()))
     }
 
-    fn line(&mut self, item: &Item, step: &str, outcome: Option<Outcome>) -> io::Result<()> {
+    fn line(
+        &mut self,
+        path: &Path,
+        name: &str,
+        step: &str,
+        outcome: Option<Outcome>,
+    ) -> io::Result<()> {
         let mut line = serde_json::to_string(&Line {
             run: self.run,
             seconds: now() / 1000,
-            path: item.path.clone(),
-            name: item.name.clone(),
+            path: path.into(),
+            name: name.into(),
             step: step.into(),
             outcome,
         })?;
@@ -88,7 +92,7 @@ impl Run {
                 | Outcome::Uninstalled { bytes },
             ) => (gone + bytes, bin),
             Some(Outcome::Recycled { bytes, .. }) => (gone, bin + bytes),
-            Some(Outcome::Skipped { .. }) | None => (gone, bin),
+            Some(Outcome::Skipped { .. } | Outcome::Restored { .. }) | None => (gone, bin),
         })
     }
 }

@@ -228,7 +228,7 @@ pub fn uninstall(
         Ok(found) if !found.contains(chosen) => skipped("The uninstaller changed since you looked.".into()),
         Ok(_) if !item.path.exists() => skipped("It is not there any more.".into()),
         Ok(_) => {
-            log.start(item)?;
+            log.start(&item.path, &item.name)?;
             let result = if chosen.silent { run_silent(chosen) } else { run_visible(chosen) };
             match result {
                 _ if !item.path.exists() => Outcome::Uninstalled { bytes: item.freed },
@@ -237,7 +237,7 @@ pub fn uninstall(
             }
         }
     };
-    let _ = log.end(item, &outcome);
+    let _ = log.end(&item.path, &item.name, &outcome);
     Ok(outcome)
 }
 

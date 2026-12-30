@@ -25,6 +25,8 @@ pub enum Outcome {
     Partly { bytes: u64, why: String },
     /// Removed by its own uninstaller.
     Uninstalled { bytes: u64 },
+    /// Back from the Recycle Bin.
+    Restored { bytes: u64 },
     /// Untouched.
     Skipped { why: String },
 }
@@ -75,14 +77,14 @@ pub fn clean(
         } else {
             match recheck(entry, limits, &rules, large_for_good) {
                 Err(why) => skipped(why),
-                Ok(how) => match log.start(&entry.item) {
+                Ok(how) => match log.start(&entry.item.path, &entry.item.name) {
                     Err(e) => skipped(format!("The log could not be written: {e}")),
                     Ok(()) => carry_out(entry, how),
                 },
             }
         };
         // The item is already gone or skipped, so a failure here must not hide that.
-        let _ = log.end(&entry.item, &outcome);
+        let _ = log.end(&entry.item.path, &entry.item.name, &outcome);
         let mut done = progress.done.lock().unwrap_or_else(|e| e.into_inner());
         done.push((entry.item.path.clone(), outcome));
     }

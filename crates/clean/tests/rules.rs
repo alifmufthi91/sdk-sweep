@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
-use sweep_clean::{Keeps, Limits, Method, Outcome, Outcomes, Progress, Review, clean, review};
+use sweep_clean::{Keeps, Limits, Method, Outcome, Outcomes, Past, Progress, Review, can_restore, clean, history, restore, review};
 use sweep_scan::{Item, Options, Progress as ScanProgress, Rules, scan};
 
 const MB: usize = 1024 * 1024;
@@ -526,4 +526,86 @@ fn sizes_say_what_is_really_given_back() {
     let done = d.clean(r);
     assert_eq!(done[0].1, Outcome::Deleted { bytes: 2 * MB as u64 + small });
     assert!(d.path("elsewhere/shared").exists());
+}
+
+#[test]
+fn finished_programs_in_build_folders_are_pointed_out() {
+    let d = Dummy::new();
+    d.rust()
+        .file("rust/target/debug/.fingerprint/a", 1)
+        .file("rust/target/debug/test.exe", 1);
+    assert!(!d.review().entries()[0].warnings().join(";").contains("finished"), "only a debug build");
+    d.file("rust/target/release/.fingerprint/a", 1)
+        .file("rust/target/release/app.exe", 1)
+        .file("rust/target/release/deps/app-123.exe", 1)
+        .file("rust/target/release/bundle/nsis/App-setup.exe", 1)
+        .file("rust/target/x86_64-pc-windows-msvc/release/.fingerprint/a", 1)
+        .file("rust/target/x86_64-pc-windows-msvc/release/tool.exe", 1)
+        .file("rust/target/dist/App.msi", 1);
+    let warnings = d.review().entries()[0].warnings().join(";");
+    assert!(warnings.contains("App-setup.exe, App.msi, app.exe and 1 more"), "{warnings}");
+}
+
+/// Recycles a dummy package folder and returns its line in the history.
+fn recycled(d: &Dummy) -> Past {
+    d.packages();
+    let done = d.clean(d.review());
+    assert!(matches!(done[0].1, Outcome::Recycled { .. }), "{done:?}");
+    history(&d.path("history.jsonl")).unwrap().runs[0].items[0].clone()
+}
+
+fn place(past: &Past) -> PathBuf {
+    match &past.outcome {
+        Some(Outcome::Recycled { place, .. }) => place.clone(),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn a_recycled_folder_comes_back_complete() {
+    let d = Dummy::new();
+    let past = recycled(&d);
+    // Even if the project around it is gone.
+    fs::remove_dir(d.path("app")).unwrap();
+    assert!(can_restore(&past, &d.limits));
+    let log = d.path("history.jsonl");
+    let done = restore(&past, &d.limits, &log).unwrap();
+    assert_eq!(done, Outcome::Restored { bytes: 2 * MB as u64 });
+    assert_eq!(fs::metadata(d.path("app/node_modules/a/index.js")).unwrap().len(), 2 * MB as u64);
+    let place = place(&past);
+    let note = place.to_string_lossy().replace(r"\$R", r"\$I");
+    assert!(!place.exists() && !Path::new(&note).exists(), "nothing stays in the bin");
+    let runs = history(&log).unwrap().runs;
+    assert_eq!((runs.len(), runs[0].items[0].outcome.clone()), (2, Some(done)));
+    // A second time there is nothing to restore.
+    assert!(!can_restore(&past, &d.limits));
+    assert!(matches!(restore(&past, &d.limits, &log).unwrap(), Outcome::Skipped { .. }));
+    assert!(d.path("app/node_modules/a/index.js").exists());
+}
+
+#[test]
+fn restoring_never_replaces_or_mixes_up_anything() {
+    let d = Dummy::new();
+    let past = recycled(&d);
+    let log = d.path("history.jsonl");
+    let refused = |past: &Past, limits: &Limits, reason: &str| {
+        assert!(!can_restore(past, limits));
+        let done = restore(past, limits, &log).unwrap();
+        assert!(matches!(&done, Outcome::Skipped { why } if why.contains(reason)), "{done:?}");
+    };
+    d.file("app/node_modules/new.js", 3);
+    refused(&past, &d.limits, "new folder");
+    assert_eq!(fs::metadata(d.path("app/node_modules/new.js")).unwrap().len(), 3);
+    fs::remove_dir_all(d.path("app/node_modules")).unwrap();
+    // The same place in the bin, but the log says another folder.
+    let other = Past { path: d.path("elsewhere"), ..past.clone() };
+    refused(&other, &d.limits, "something else");
+    // A log pointing at an ordinary folder must not move that.
+    let outcome = Some(Outcome::Recycled { bytes: 1, place: d.path("precious") });
+    refused(&Past { outcome, ..other }, &d.limits, "no longer");
+    let outside = Limits { only: vec![d.path("precious")], ..Default::default() };
+    refused(&past, &outside, "outside");
+    d.precious_is_safe();
+    empty_from_bin(&place(&past));
+    refused(&past, &d.limits, "no longer");
 }

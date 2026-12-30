@@ -8,7 +8,7 @@ use sweep_scan::{Item, Options, Progress as ScanProgress, Rules, is_within, scan
 
 use crate::facts::{self, Facts};
 use crate::keep::Keeps;
-use crate::status::{confirmed, own_files, status};
+use crate::status::{RUST_OUTPUT, confirmed, own_files, status};
 use crate::tools::{self, Tool};
 use crate::win;
 
@@ -211,6 +211,17 @@ pub fn review(items: &[Item], limits: &Limits, cancel: &AtomicBool) -> Option<Re
             Err(why) => entry.method = Method::Blocked(why),
             Ok((seen, names)) => {
                 let facts = &seen.facts;
+                if item.name == RUST_OUTPUT {
+                    let programs = facts::finished_programs(&item.path);
+                    let shown = programs.iter().take(3).cloned().collect::<Vec<_>>().join(", ");
+                    match programs.len() {
+                        0 => {}
+                        1..=3 => entry.warnings.push(format!("Holds finished programs: {shown}")),
+                        n => entry
+                            .warnings
+                            .push(format!("Holds finished programs: {shown} and {} more", n - 3)),
+                    }
+                }
                 let day = Duration::from_secs(24 * 60 * 60);
                 if facts.changed + day > SystemTime::now() {
                     entry.warnings.push("Changed in the last 24 hours".into());
