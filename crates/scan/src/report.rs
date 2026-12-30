@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use crate::links::{Shared, together};
 use crate::rules::Rules;
 use crate::version;
-use crate::walk::{Hit, Progress};
+use crate::walk::{Hit, Progress, Unread};
 
 /// Smaller matches are stubs and leftovers.
 const SMALLEST: u64 = 1024 * 1024;
@@ -92,6 +92,9 @@ pub struct Report {
     pub folders: u64,
     pub files: u64,
     pub unreadable: u64,
+    /// The first of these folders, sorted by path.
+    #[serde(default)]
+    pub unread: Vec<Unread>,
     pub took: Duration,
     /// Files that several items have in common, see [`Report::freed_by`].
     pub shared: Vec<Shared>,
@@ -111,6 +114,7 @@ impl Report {
             folders: progress.folders(),
             files: progress.files(),
             unreadable: progress.unreadable(),
+            unread: progress.unread(),
             took,
             shared,
         }
@@ -155,7 +159,8 @@ pub fn size_label(bytes: u64) -> String {
     }
 }
 
-pub(crate) fn build(rules: &Rules, hits: Vec<Hit>) -> Vec<Item> {
+/// Reading versions takes a moment for each item, so it can be left out.
+pub(crate) fn build(rules: &Rules, hits: Vec<Hit>, versions: bool) -> Vec<Item> {
     let by_path: HashMap<&Path, usize> =
         hits.iter().map(|h| (h.path.as_path(), h.rule)).collect();
     let mut items: Vec<Item> = hits
@@ -179,7 +184,11 @@ pub(crate) fn build(rules: &Rules, hits: Vec<Hit>) -> Vec<Item> {
             }
             Some(Item {
                 name: rule.name.clone(),
-                version: version::detect(&rule.version, &hit.path),
+                version: if versions {
+                    version::detect(&rule.version, &hit.path)
+                } else {
+                    String::new()
+                },
                 category: place(rule.category, &hit.path),
                 bytes: hit.bytes,
                 freed: hit.bytes,
@@ -188,7 +197,9 @@ pub(crate) fn build(rules: &Rules, hits: Vec<Hit>) -> Vec<Item> {
             })
         })
         .collect();
-    sort(&mut items);
+    if versions {
+        sort(&mut items);
+    }
     items
 }
 

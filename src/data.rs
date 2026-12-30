@@ -10,49 +10,33 @@ use crate::projects::{Worked, idle};
 
 const RUST_OUTPUT: &str = "Rust build output (target)";
 
-/// A block color for dark and light windows.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Color {
-    pub dark: u32,
-    pub light: u32,
-}
+const GRAY: u32 = 0xaab3c0;
+/// For drives, folders and projects, by size. Names tell them apart, not colors.
+const BLUES: [u32; 4] = [0x62adff, 0x8cc6ff, 0x4f9cf5, 0xa5d3ff];
+const IDLE: u32 = 0xffb35c;
+const OTHER: &str = "other";
+/// More folders than this are put together as "Other folders".
+const MOST_FOLDERS: usize = 9;
 
-const fn color(dark: u32, light: u32) -> Color {
-    Color { dark, light }
-}
-
-const GRAY: Color = color(0x6b717d, 0x8b919c);
-/// Checked for color blindness in this order. Never extended with made-up colors.
-const SERIES: [Color; 8] = [
-    color(0x338ced, 0x257de0),
-    color(0xe76624, 0xf47230),
-    color(0x00a888, 0x00b894),
-    color(0xd28e05, 0xf2a600),
-    color(0xe24d8b, 0xee7fac),
-    color(0x0aac23, 0x008a17),
-    color(0x9887ef, 0x6a4ce2),
-    color(0xeb6263, 0xec4647),
-];
-
-fn category_color(category: Category) -> Color {
+pub fn category_color(category: Category) -> u32 {
     match category {
-        Category::ProjectDependencies => SERIES[0],
-        Category::PackageCache => SERIES[1],
-        Category::Sdk => SERIES[2],
-        Category::Temporary => SERIES[3],
-        Category::DevTool => SERIES[4],
-        Category::Database => SERIES[5],
-        Category::Containers => SERIES[6],
-        Category::Runtime => SERIES[7],
+        Category::PackageCache => 0xff9b54,
+        Category::ProjectDependencies => 0x62adff,
+        Category::Sdk => 0x41d3b3,
+        Category::Containers => 0xb7a3ff,
+        Category::Temporary => 0xf2c94c,
+        Category::Database => 0x86d873,
         Category::Bundled => GRAY,
+        Category::DevTool => 0xff8fb8,
+        Category::Runtime => 0xd07a5a,
     }
 }
 
-pub fn status_color(status: Status) -> Color {
+pub fn status_color(status: Status) -> u32 {
     match status {
-        Status::Safe => color(0x0aac23, 0x0aac23),
-        Status::Review => color(0xfbb315, 0xfbb315),
-        Status::Uninstall => SERIES[0],
+        Status::Safe => 0x5fd58c,
+        Status::Review => 0xffc44f,
+        Status::Uninstall => 0x62adff,
         Status::Protected => GRAY,
     }
 }
@@ -123,7 +107,7 @@ pub fn names(item: &Item) -> (String, String) {
     (owner, item.name.clone())
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Grouping {
     Category,
     Drive,
@@ -147,9 +131,27 @@ impl Grouping {
 struct Place {
     key: String,
     name: String,
-    color: Color,
+    color: Option<u32>,
     /// Rescanning this folder also finds new items. Otherwise only known items are rescanned.
     folder: Option<PathBuf>,
+}
+
+/// `C:` for a drive, otherwise the last part of the path.
+pub fn folder_name(folder: &Path) -> String {
+    match folder.file_name() {
+        Some(name) => name.to_string_lossy().into_owned(),
+        None => folder.display().to_string().trim_end_matches('\\').to_string(),
+    }
+}
+
+/// The folder an item is in, one step below the drive. Nearly everything is somewhere in the
+/// user's folder, so that is looked into as well.
+fn top_folder(path: &Path, root: &Path) -> PathBuf {
+    let home = std::env::var_os("USERPROFILE").map(PathBuf::from);
+    let home = home.filter(|h| is_within(h, root) && is_within(path, h) && !is_within(h, path));
+    let base = home.as_deref().unwrap_or(root);
+    let depth = base.components().count() + 1;
+    path.components().take(depth).collect()
 }
 
 /// The group an item goes in, or `None` if this grouping leaves it out.
@@ -157,31 +159,31 @@ fn place(item: &Item, grouping: Grouping, roots: &[PathBuf], about: &About) -> O
     Some(match grouping {
         Grouping::Category => {
             let name = item.category.label().to_string();
-            Place { key: name.clone(), name, color: category_color(item.category), folder: None }
+            Place { key: name.clone(), name, color: Some(category_color(item.category)), folder: None }
         }
         Grouping::Drive => {
-            let n = roots.iter().position(|r| is_within(&item.path, r));
-            let folder = n.map_or_else(|| item.path.ancestors().last().unwrap().into(), |n| roots[n].clone());
-            let name = folder.display().to_string();
-            let color = n.and_then(|n| SERIES.get(n)).copied().unwrap_or(GRAY);
-            Place { key: name.to_lowercase(), name, color, folder: Some(folder) }
+            let root = roots.iter().find(|r| is_within(&item.path, r));
+            let root = root.map_or_else(|| item.path.ancestors().last().unwrap(), |r| r.as_path());
+            let folder = match about.drive {
+                None if roots.len() > 1 => root.to_path_buf(),
+                Some(drive) if !is_within(root, drive) => return None,
+                _ => top_folder(&item.path, root),
+            };
+            let key = folder.to_string_lossy().to_lowercase();
+            Place { key, name: folder_name(&folder), color: None, folder: Some(folder) }
         }
         Grouping::Project => {
             let folder = project(item)?;
-            let name = folder.file_name().map_or_else(
-                || folder.display().to_string(),
-                |n| n.to_string_lossy().into_owned(),
-            );
+            let name = folder_name(&folder);
             let key = folder.to_string_lossy().to_lowercase();
-            // There can be any number of projects, so names tell them apart. The color shows
-            // whether anything in the project changed lately.
+            // The color also shows whether anything in the project changed lately.
             let old = about.worked.get(&folder).is_some_and(|t| idle(*t));
-            Place { key, name, color: if old { SERIES[1] } else { SERIES[0] }, folder: Some(folder) }
+            Place { key, name, color: old.then_some(IDLE), folder: Some(folder) }
         }
         Grouping::Cleanup => {
             let status = status(item, about.keeps).0;
             let name = status.label().to_string();
-            Place { key: name.clone(), name, color: status_color(status), folder: None }
+            Place { key: name.clone(), name, color: Some(status_color(status)), folder: None }
         }
     })
 }
@@ -192,13 +194,15 @@ pub struct About<'a> {
     pub changes: &'a Changes,
     pub keeps: &'a Keeps,
     pub worked: &'a Worked,
+    /// Shows the folders of this drive instead of all drives.
+    pub drive: Option<&'a Path>,
 }
 
 #[derive(Clone, Debug)]
 pub struct Group {
     pub key: String,
     pub name: String,
-    pub color: Color,
+    pub color: u32,
     /// Positions in `Report::items`, largest first.
     pub items: Vec<usize>,
     pub bytes: u64,
@@ -250,7 +254,7 @@ pub fn groups(
             groups.push(Group {
                 key: place.key,
                 name: place.name,
-                color: place.color,
+                color: place.color.unwrap_or(0),
                 items: Vec::new(),
                 bytes: 0,
                 change: 0,
@@ -274,6 +278,22 @@ pub fn groups(
         }
     }
     groups.sort_by(|a, b| b.bytes.cmp(&a.bytes).then_with(|| a.name.cmp(&b.name)));
+    if grouping == Grouping::Drive && groups.len() > MOST_FOLDERS {
+        let mut other = groups.split_off(MOST_FOLDERS - 1).into_iter();
+        let mut all = other.next().unwrap();
+        for group in other {
+            all.items.extend(group.items);
+            all.bytes += group.bytes;
+            all.change += group.change;
+            all.folders.extend(group.folders);
+        }
+        all.items.sort_by(|a, b| report.items[*b].bytes.cmp(&report.items[*a].bytes));
+        (all.key, all.name, all.color) = (OTHER.into(), "Other folders".into(), GRAY);
+        groups.push(all);
+    }
+    for (n, group) in groups.iter_mut().enumerate().filter(|(_, g)| g.color == 0) {
+        group.color = BLUES[n % BLUES.len()];
+    }
     groups
 }
 
@@ -345,10 +365,12 @@ impl Changes {
         self.items.get(&item.path).copied()
     }
 
+    #[cfg(test)]
     pub fn new_items(&self) -> usize {
         self.items.values().filter(|c| **c == Change::New).count()
     }
 
+    #[cfg(test)]
     pub fn resized(&self) -> usize {
         self.items.len() - self.new_items()
     }
@@ -378,6 +400,7 @@ mod tests {
             folders: 0,
             files: 0,
             unreadable: 0,
+            unread: Vec::new(),
             took: Duration::ZERO,
             shared: Vec::new(),
         }
@@ -397,7 +420,7 @@ mod tests {
     }
 
     fn grouped(r: &Report, changes: &Changes, keeps: &Keeps, by: Grouping, q: &str) -> Vec<Group> {
-        groups(r, &About { changes, keeps, worked: &Worked::new() }, by, q)
+        groups(r, &About { changes, keeps, worked: &Worked::new(), drive: None }, by, q)
     }
 
     fn summary(groups: &[Group]) -> Vec<(&str, u64, usize)> {
@@ -412,7 +435,7 @@ mod tests {
             summary(&by(Grouping::Category)),
             [("Project dependencies", 150, 2), ("SDK", 90, 1), ("Package cache", 10, 1)]
         );
-        assert_eq!(summary(&by(Grouping::Drive)), [(r"C:\", 240, 3), (r"Q:\", 10, 1)]);
+        assert_eq!(summary(&by(Grouping::Drive)), [("C:", 240, 3), ("Q:", 10, 1)]);
         assert_eq!(summary(&by(Grouping::Project)), [("shop", 150, 2)]);
         assert_eq!(
             summary(&by(Grouping::Cleanup)),
@@ -442,6 +465,21 @@ mod tests {
         assert_eq!(by(Grouping::Project), [PathBuf::from(r"C:\me\projects\shop")]);
         assert_eq!(by(Grouping::Drive), [PathBuf::from(r"C:\")]);
         assert_eq!(by(Grouping::Category).len(), 2);
+    }
+
+    #[test]
+    fn one_drive_shows_its_folders() {
+        let mut r = sample();
+        let (changes, keeps, worked) = (Changes::default(), Keeps::default(), Worked::new());
+        let about = About { changes: &changes, keeps: &keeps, worked: &worked, drive: Some(Path::new(r"C:\")) };
+        let folders = groups(&r, &about, Grouping::Drive, "");
+        assert_eq!(summary(&folders), [("me", 150, 2), ("flutter", 90, 1)]);
+        assert_eq!(folders[1].folders, [PathBuf::from(r"C:\flutter")]);
+        // Many small ones are put together at the end, even if they are larger in sum.
+        r.items.extend((0..12).map(|n| item("x", Category::Sdk, 80, &format!(r"C:\f{n}\x"))));
+        let folders = groups(&r, &about, Grouping::Drive, "");
+        assert_eq!(folders.len(), MOST_FOLDERS);
+        assert_eq!((&*folders[8].name, folders[8].items.len(), folders[8].bytes), ("Other folders", 6, 480));
     }
 
     #[test]

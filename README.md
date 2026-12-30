@@ -1,7 +1,7 @@
 # Sweep
 
-Finds SDKs, package caches and project dependencies on this PC, shows them as a
-treemap and cleans what you choose.
+Finds SDKs, package caches and project dependencies on this PC, shows how
+much space they take and cleans what you choose.
 
 ## Run and build
 
@@ -24,12 +24,19 @@ The installer needs NSIS, either in PATH or the copy electron-builder keeps.
 - `crates/scan` finds things. It only reads. What it looks for is in `signatures.json`.
 - `crates/clean` is the only part that removes anything. All safety rules are enforced
   there and listed at the top of `src/lib.rs`; `tests/rules.rs` tries to break each one.
-- `src` is the window. `glass.rs` holds everything that uses the glass library.
-- `vendor/glassloom-gpui-desktop` is the published crate plus one function that lets the
-  app choose its own theme.
-- `assets/make_icon.py` draws the icon.
+- `src` is the window. `ui.rs` holds colors, glass, text, buttons and motion, `tube.rs` the
+  glass tube, and the other files the pages.
+- `vendor/glassloom-gpui-desktop` is the published crate plus a few functions, listed in its
+  README: an own theme for the app, and light inside rounded shapes.
+- `assets/make_icon.py` draws the icon. `assets/fonts` holds Geist with its license.
+
+## Design
+
+The design is in Claude Design: https://claude.ai/artifact/2E75QJgz3k275VzzwrEVoY. There are
+no settings for the look. Sweep follows "Transparency effects" and "Animation effects" in
+Windows. In development builds, `SWEEP_SOLID=1` shows it without transparency.
 
 ## Files it keeps
 
 In `%LOCALAPPDATA%\Sweep` (or the folder in `SWEEP_DATA`): `last-scan.json`,
-`keep.json`, `settings.json` and `history.jsonl`, the log of everything removed.
+`keep.json` and `history.jsonl`, the log of everything removed.

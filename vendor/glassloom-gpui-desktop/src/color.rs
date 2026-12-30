@@ -658,6 +658,9 @@ pub(crate) enum BackgroundTag {
     Solid = 0,
     LinearGradient = 1,
     PatternSlash = 2,
+    Edges = 3,
+    Bloom = 4,
+    InnerGlow = 5,
 }
 
 /// A color space for color interpolation.
@@ -715,6 +718,9 @@ impl std::fmt::Debug for Background {
                     self.solid, self.gradient_angle_or_pattern_height
                 )
             }
+            BackgroundTag::Edges | BackgroundTag::Bloom | BackgroundTag::InnerGlow => {
+                write!(f, "Light({:?}, {:?})", self.solid, self.colors)
+            }
         }
     }
 }
@@ -743,6 +749,43 @@ pub fn pattern_slash(color: Hsla, width: f32, interval: f32) -> Background {
         tag: BackgroundTag::PatternSlash,
         solid: color,
         gradient_angle_or_pattern_height: height,
+        ..Default::default()
+    }
+}
+
+/// Lines of light just inside the edges of a rounded quad, like CSS
+/// `inset 0 1px 0 top, inset 0 -1px 0 bottom, inset 1px 0 0 sides, inset -1px 0 0 sides`.
+/// `width` is in device pixels. Nothing else of the quad is filled.
+pub fn edge_light(top: Hsla, bottom: Hsla, sides: Hsla, width: f32) -> Background {
+    Background {
+        tag: BackgroundTag::Edges,
+        solid: sides,
+        gradient_angle_or_pattern_height: width,
+        colors: [linear_color_stop(top, 0.), linear_color_stop(bottom, 0.)],
+        ..Default::default()
+    }
+}
+
+/// Light that fades out from a point below the middle, like CSS
+/// `radial-gradient(rx ry at 50% y, color, transparent)`. All sizes are fractions of the quad.
+pub fn bloom(color: Hsla, rx: f32, ry: f32, y: f32) -> Background {
+    Background {
+        tag: BackgroundTag::Bloom,
+        solid: color,
+        gradient_angle_or_pattern_height: y,
+        colors: [linear_color_stop(color, rx), linear_color_stop(color, ry)],
+        ..Default::default()
+    }
+}
+
+/// Light that fades out from all edges inwards, like CSS `inset 0 0 blur spread color`.
+/// Both sizes are in device pixels.
+pub fn inner_glow(color: Hsla, blur: f32, spread: f32) -> Background {
+    Background {
+        tag: BackgroundTag::InnerGlow,
+        solid: color,
+        gradient_angle_or_pattern_height: blur,
+        colors: [linear_color_stop(color, spread), linear_color_stop(color, 0.)],
         ..Default::default()
     }
 }
@@ -833,6 +876,7 @@ impl Background {
             BackgroundTag::Solid => self.solid.is_transparent(),
             BackgroundTag::LinearGradient => self.colors.iter().all(|c| c.color.is_transparent()),
             BackgroundTag::PatternSlash => self.solid.is_transparent(),
+            BackgroundTag::Edges | BackgroundTag::Bloom | BackgroundTag::InnerGlow => false,
         }
     }
 }

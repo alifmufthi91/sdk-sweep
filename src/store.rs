@@ -26,6 +26,19 @@ pub fn folder() -> Option<PathBuf> {
     })
 }
 
+/// Free and total bytes of the drive a folder is on.
+pub fn space(folder: &Path) -> Option<(u64, u64)> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
+    let path: Vec<u16> = folder.as_os_str().encode_wide().chain([0]).collect();
+    let (mut free, mut total) = (0u64, 0u64);
+    // SAFETY: `path` ends in 0, and one number is written to each address given.
+    let read = unsafe {
+        GetDiskFreeSpaceExW(path.as_ptr(), std::ptr::null_mut(), &mut total, &mut free)
+    };
+    (read != 0 && total > 0).then_some((free, total))
+}
+
 /// `None` if there is no saved scan or it can't be used. A new scan replaces it then.
 pub fn load(folder: &Path) -> Option<Saved> {
     let text = match fs::read_to_string(folder.join("last-scan.json")) {
@@ -69,6 +82,7 @@ mod tests {
             folders: 3,
             files: 2,
             unreadable: 1,
+            unread: Vec::new(),
             took: std::time::Duration::from_millis(1500),
             shared: Vec::new(),
         };

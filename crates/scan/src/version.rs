@@ -16,7 +16,7 @@ fn one(spec: &str, path: &Path) -> Option<String> {
         "exe" => win::product_version(&target)?,
         "dirs" => {
             let mut names = Vec::new();
-            win::list(&target, |e| {
+            let _ = win::list(&target, |e| {
                 let name = e.name.to_string_lossy();
                 if e.is_dir && name.contains(|c: char| c.is_ascii_digit()) {
                     names.push(name.into_owned());

@@ -3,6 +3,9 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 
+use serde::{Deserialize, Serialize};
+
+use crate::report::{self, Item};
 use crate::rules::{Match, Rules};
 use crate::win;
 
@@ -14,6 +17,23 @@ pub struct Progress {
     unreadable: AtomicU64,
     matches: AtomicU64,
     cancelled: AtomicBool,
+    /// How much of the work is done, in parts of `WHOLE`.
+    share: AtomicU64,
+    /// A folder that is being visited, updated now and then.
+    current: Mutex<PathBuf>,
+    unread: Mutex<Vec<Unread>>,
+    found: Mutex<Vec<Found>>,
+}
+
+const WHOLE: f64 = 1e18;
+/// More than this is of no use to anyone. `unreadable` still counts all of them.
+const MOST_UNREAD: usize = 500;
+
+/// A folder that couldn't be opened.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Unread {
+    pub path: PathBuf,
+    pub why: String,
 }
 
 impl Progress {
@@ -30,6 +50,36 @@ impl Progress {
     pub fn matches(&self) -> u64 {
         self.matches.load(Relaxed)
     }
+    /// The share of places visited, from 0 to 1. Every folder counts as much as all of the
+    /// folders in it together with itself, so it never goes back.
+    pub fn share(&self) -> f32 {
+        (self.share.load(Relaxed) as f64 / WHOLE).min(1.) as f32
+    }
+    pub fn current(&self) -> PathBuf {
+        lock(&self.current).clone()
+    }
+    pub fn unread(&self) -> Vec<Unread> {
+        let mut unread = lock(&self.unread).clone();
+        unread.sort_by(|a, b| a.path.cmp(&b.path));
+        unread
+    }
+    /// What was found so far, in the order it was found, with sizes that still grow.
+    /// Versions are left out.
+    pub fn so_far(&self, rules: &Rules) -> Vec<Item> {
+        report::build(rules, self.hits(), false)
+    }
+    pub(crate) fn hits(&self) -> Vec<Hit> {
+        let found = lock(&self.found);
+        let hit = |f: &Found| Hit {
+            rule: f.rule,
+            path: f.path.clone(),
+            bytes: match &f.size {
+                Size::Folder(folder) => folder.size.load(Relaxed),
+                Size::File(bytes) => *bytes,
+            },
+        };
+        found.iter().map(hit).collect()
+    }
     pub fn cancel(&self) {
         self.cancelled.store(true, Relaxed);
     }
@@ -39,16 +89,19 @@ impl Progress {
 }
 
 /// A visited folder. Its size includes everything below it once the walk ends.
+#[derive(Debug)]
 struct Folder {
     parent: Option<Arc<Folder>>,
     size: AtomicU64,
 }
 
+#[derive(Debug)]
 enum Size {
     Folder(Arc<Folder>),
     File(u64),
 }
 
+#[derive(Debug)]
 struct Found {
     rule: usize,
     path: PathBuf,
@@ -61,7 +114,10 @@ pub(crate) struct Hit {
     pub bytes: u64,
 }
 
-type Job = (PathBuf, Arc<Folder>);
+type Child = (PathBuf, Arc<Folder>);
+
+/// A folder to visit and how much of the whole scan it stands for.
+type Job = (Child, f64);
 
 /// Folders waiting for a thread, and how many are waiting or being visited.
 #[derive(Default)]
@@ -76,7 +132,6 @@ struct Walk<'a> {
     progress: &'a Progress,
     queue: Mutex<Queue>,
     changed: Condvar,
-    found: Mutex<Vec<Found>>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -128,7 +183,10 @@ pub(crate) fn walk(
     }
     let jobs: Vec<Job> = roots
         .iter()
-        .map(|r| (r.clone(), Arc::new(Folder { parent: None, size: AtomicU64::new(0) })))
+        .map(|r| {
+            let folder = Folder { parent: None, size: AtomicU64::new(0) };
+            ((r.clone(), Arc::new(folder)), 1. / roots.len() as f64)
+        })
         .collect();
     let walk = Walk {
         rules,
@@ -136,7 +194,6 @@ pub(crate) fn walk(
         progress,
         queue: Mutex::new(Queue { open: jobs.len(), jobs }),
         changed: Condvar::new(),
-        found: Mutex::default(),
     };
     let threads = std::thread::available_parallelism().map_or(4, |n| n.get().max(4));
     std::thread::scope(|scope| {
@@ -147,20 +204,7 @@ pub(crate) fn walk(
     if progress.is_cancelled() {
         return None;
     }
-    let found = walk.found.into_inner().unwrap_or_else(|e| e.into_inner());
-    Some(
-        found
-            .into_iter()
-            .map(|f| Hit {
-                rule: f.rule,
-                path: f.path,
-                bytes: match f.size {
-                    Size::Folder(folder) => folder.size.load(Relaxed),
-                    Size::File(bytes) => bytes,
-                },
-            })
-            .collect(),
-    )
+    Some(progress.hits())
 }
 
 /// Without this, a thread that panics would leave the others waiting forever.
@@ -181,7 +225,7 @@ impl Walk<'_> {
         let _guard = StopOnPanic(self);
         let mut children = Vec::new();
         loop {
-            let job = {
+            let (job, share) = {
                 let mut queue = lock(&self.queue);
                 loop {
                     if self.progress.is_cancelled() || queue.open == 0 {
@@ -196,10 +240,12 @@ impl Walk<'_> {
                 }
             };
             self.visit(&job.0, &job.1, &mut children);
+            let each = share / (children.len() + 1) as f64;
+            self.progress.share.fetch_add((each * WHOLE) as u64, Relaxed);
             let mut queue = lock(&self.queue);
             queue.open = queue.open + children.len() - 1;
             let wake = children.len() > 1 || queue.open == 0;
-            queue.jobs.append(&mut children);
+            queue.jobs.extend(children.drain(..).map(|child| (child, each)));
             drop(queue);
             if wake {
                 self.changed.notify_all();
@@ -207,14 +253,14 @@ impl Walk<'_> {
         }
     }
 
-    fn visit(&self, path: &Path, folder: &Arc<Folder>, children: &mut Vec<Job>) {
+    fn visit(&self, path: &Path, folder: &Arc<Folder>, children: &mut Vec<Child>) {
         let path_lower = lower(path);
         if self.skip.contains(&path_lower) {
             return;
         }
         let (mut size, mut files) = (0, 0);
         let mut best: Option<usize> = None;
-        let readable = win::list(path, |entry| {
+        let listed = win::list(path, |entry| {
             let name = entry.name.to_string_lossy().to_lowercase();
             for &id in self.rules.by_entry.get(&name).into_iter().flatten() {
                 if best.is_none_or(|b| id < b) && self.contents_match(id, path) {
@@ -235,9 +281,12 @@ impl Walk<'_> {
                 self.add(Found { rule, path: path.join(&entry.name), size: Size::File(entry.size) });
             }
         });
-        if !readable {
-            self.progress.unreadable.fetch_add(1, Relaxed);
+        if let Err(e) = listed {
+            self.unread(path, &e);
             return;
+        }
+        if let Ok(mut current) = self.progress.current.try_lock() {
+            current.clone_from(&path.to_path_buf());
         }
         let rule = best.or_else(|| self.folder_rule(&path_lower));
         if let Some(rule) = rule {
@@ -254,7 +303,20 @@ impl Walk<'_> {
 
     fn add(&self, found: Found) {
         self.progress.matches.fetch_add(1, Relaxed);
-        lock(&self.found).push(found);
+        lock(&self.progress.found).push(found);
+    }
+
+    fn unread(&self, path: &Path, error: &std::io::Error) {
+        self.progress.unreadable.fetch_add(1, Relaxed);
+        let why = match error.kind() {
+            std::io::ErrorKind::PermissionDenied => "Windows denied access.".into(),
+            std::io::ErrorKind::NotFound => "It was gone by the time Sweep got there.".into(),
+            _ => error.to_string(),
+        };
+        let mut unread = lock(&self.progress.unread);
+        if unread.len() < MOST_UNREAD {
+            unread.push(Unread { path: path.into(), why });
+        }
     }
 
     fn contents_match(&self, id: usize, dir: &Path) -> bool {

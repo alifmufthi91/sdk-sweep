@@ -8,6 +8,9 @@ use crate::history::{Log, Past};
 use crate::remove::Outcome;
 use crate::review::Limits;
 
+/// The one obstacle the user can do something about.
+const TAKEN: &str = "A new folder is already there. Move or rename it, then restore again.";
+
 /// The note Windows keeps next to each folder in the bin: `$Iabc` for `$Rabc`.
 fn note_of(place: &Path) -> Option<PathBuf> {
     let name = place.file_name()?.to_str()?;
@@ -46,7 +49,7 @@ fn problem(past: &Past, limits: &Limits) -> Option<String> {
         return Some("The Recycle Bin holds something else there now.".into());
     }
     if fs::symlink_metadata(&past.path).is_ok() {
-        return Some("There is a new folder in its old place. Move that away first.".into());
+        return Some(TAKEN.into());
     }
     None
 }
@@ -54,6 +57,12 @@ fn problem(past: &Past, limits: &Limits) -> Option<String> {
 /// Whether [`restore`] would try it.
 pub fn can_restore(past: &Past, limits: &Limits) -> bool {
     problem(past, limits).is_none()
+}
+
+/// Whether only a new folder in the old place keeps [`restore`] from working, and what to
+/// say then.
+pub fn restore_blocked(past: &Past, limits: &Limits) -> Option<String> {
+    problem(past, limits).filter(|why| why == TAKEN)
 }
 
 /// Moves an item back to where it was. Never replaces anything that is there now.

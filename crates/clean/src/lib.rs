@@ -39,7 +39,7 @@ pub use history::{History, Past, Run, history};
 pub use keep::Keeps;
 pub use project::{HOLDS_PROJECTS, WHOLE_PROJECT, project_refusal, review_project};
 pub use remove::{Outcome, Outcomes, Progress, clean};
-pub use restore::{can_restore, restore};
+pub use restore::{can_restore, restore, restore_blocked};
 pub use review::{Entry, Limits, Method, Review, refusal, review};
 pub use status::{Status, status};
 pub use uninstall::{How, Installed, Program, Uninstaller, notes, uninstall, uninstallers};

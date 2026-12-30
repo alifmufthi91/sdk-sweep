@@ -59,6 +59,7 @@ Section "Sweep" MAIN
   !insertmacro WAIT_UNTIL_CLOSED
   SetOutPath "$INSTDIR"
   File "/oname=sweep.exe" "${SOURCE}"
+  File "/oname=Geist font license.txt" "..\assets\fonts\OFL.txt"
   WriteUninstaller "$INSTDIR\uninstall.exe"
   CreateShortcut "$SMPROGRAMS\${NAME}.lnk" "$INSTDIR\sweep.exe"
   WriteRegStr HKCU "${KEY}" "DisplayName" "${NAME}"
@@ -83,6 +84,7 @@ Section "un.Sweep" UNMAIN
   !insertmacro WAIT_UNTIL_CLOSED
   ; Only what was installed, by name. The folder goes only if nothing else is in it.
   Delete "$INSTDIR\sweep.exe"
+  Delete "$INSTDIR\Geist font license.txt"
   Delete "$INSTDIR\uninstall.exe"
   RMDir "$INSTDIR"
   Delete "$SMPROGRAMS\${NAME}.lnk"

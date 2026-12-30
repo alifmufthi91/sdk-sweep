@@ -278,3 +278,31 @@ fn folders_that_share_files_free_more_together() {
     assert_eq!(mb(of(&after, a).freed), 6);
     assert_eq!(after.freed_by(|_| true), f.scan().freed_by(|_| true));
 }
+
+#[test]
+fn a_scan_can_be_watched() {
+    let f = Fixture::new();
+    f.file("app/node_modules/a", 2 * MB).text("app/package.json", "{}").file("b/c/d", 10);
+    let progress = Progress::default();
+    assert_eq!(progress.share(), 0.);
+    let options = Options { roots: vec![f.0.clone()], ..Default::default() };
+    let report = scan(&Rules::built_in(), &options, &progress).unwrap();
+    assert!((progress.share() - 1.).abs() < 0.001, "{}", progress.share());
+    assert!(progress.current().starts_with(&f.0));
+    // Once the scan ended, what was found so far is what the report holds.
+    let so_far = progress.so_far(&Rules::built_in());
+    assert_eq!(so_far.len(), report.items.len());
+    assert_eq!((&so_far[0].path, so_far[0].bytes), (&report.items[0].path, report.items[0].bytes));
+    assert!(report.unread.is_empty() && report.unreadable == 0);
+}
+
+#[test]
+fn folders_that_cannot_be_read_are_listed() {
+    let f = Fixture::new();
+    let gone = f.0.join("not there");
+    let options = Options { roots: vec![gone.clone()], ..Default::default() };
+    let report = scan(&Rules::built_in(), &options, &Progress::default()).unwrap();
+    assert_eq!((report.unreadable, report.unread.len()), (1, 1));
+    assert_eq!(report.unread[0].path, gone);
+    assert!(report.unread[0].why.contains("gone"));
+}

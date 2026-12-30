@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
-use sweep_clean::{Keeps, Limits, Method, Outcome, Outcomes, Past, Progress, Review, can_restore, clean, history, restore, review, review_copy, review_project};
+use sweep_clean::{Keeps, Limits, Method, Outcome, Outcomes, Past, Progress, Review, can_restore, clean, history, restore, restore_blocked, review, review_copy, review_project};
 use sweep_scan::{Item, Options, Progress as ScanProgress, Rules, scan};
 
 const MB: usize = 1024 * 1024;
@@ -595,6 +595,8 @@ fn restoring_never_replaces_or_mixes_up_anything() {
     };
     d.file("app/node_modules/new.js", 3);
     refused(&past, &d.limits, "new folder");
+    // Something the user can solve, unlike the other reasons.
+    assert!(restore_blocked(&past, &d.limits).is_some_and(|why| why.contains("rename")));
     assert_eq!(fs::metadata(d.path("app/node_modules/new.js")).unwrap().len(), 3);
     fs::remove_dir_all(d.path("app/node_modules")).unwrap();
     // The same place in the bin, but the log says another folder.

@@ -15,7 +15,7 @@ mod win;
 pub use links::{Shared, Space, may_share, measure, shared_between, together};
 pub use report::{Category, Item, Report, Total, size_label};
 pub use rules::{Rules, RulesError};
-pub use walk::{Progress, is_within};
+pub use walk::{Progress, Unread, is_within};
 
 use std::path::{Path, PathBuf};
 use std::time::Instant;
@@ -39,7 +39,7 @@ pub fn scan(rules: &Rules, options: &Options, progress: &Progress) -> Option<Rep
         walk::clean_roots(&options.roots)
     };
     let hits = walk::walk(rules, &roots, options.include_windows, progress)?;
-    let mut items = report::build(rules, hits);
+    let mut items = report::build(rules, hits, true);
     let shared = links::correct(&mut items, progress)?;
     report::sort(&mut items);
     Some(Report::new(items, roots, progress, start.elapsed(), shared))
@@ -73,7 +73,7 @@ pub fn rescan(
         old.items.iter().cloned().partition(|i| replaced(&i.path));
 
     let roots: Vec<PathBuf> = targets.iter().filter(|t| t.is_dir()).cloned().collect();
-    let found = report::build(rules, walk::walk(rules, &roots, false, progress)?);
+    let found = report::build(rules, walk::walk(rules, &roots, false, progress)?, true);
     // Whatever shares files with these frees more or less now, even if it wasn't scanned.
     let sharing = found.iter().any(|i| links::may_share(&i.name, &i.path))
         || before.iter().any(|i| i.freed < i.bytes)

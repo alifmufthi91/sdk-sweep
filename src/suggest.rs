@@ -103,6 +103,7 @@ mod tests {
             folders: 0,
             files: 0,
             unreadable: 0,
+            unread: Vec::new(),
             took: Duration::ZERO,
             shared: Vec::new(),
         }

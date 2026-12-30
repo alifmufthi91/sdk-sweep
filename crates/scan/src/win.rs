@@ -55,7 +55,7 @@ fn long(path: &Path) -> PathBuf {
 }
 
 /// Calls `each` for every entry. Returns false if the folder can't be read.
-pub fn list(dir: &Path, mut each: impl FnMut(Entry)) -> bool {
+pub fn list(dir: &Path, mut each: impl FnMut(Entry)) -> std::io::Result<()> {
     struct Search(*mut c_void);
     impl Drop for Search {
         fn drop(&mut self) {
@@ -78,7 +78,7 @@ pub fn list(dir: &Path, mut each: impl FnMut(Entry)) -> bool {
         )
     };
     if handle == INVALID_HANDLE_VALUE {
-        return false;
+        return Err(std::io::Error::last_os_error());
     }
     let search = Search(handle);
     loop {
@@ -103,7 +103,7 @@ pub fn list(dir: &Path, mut each: impl FnMut(Entry)) -> bool {
         }
         // SAFETY: the handle is open and `data` is valid for writes.
         if unsafe { FindNextFileW(search.0, &mut data) } == 0 {
-            return true;
+            return Ok(());
         }
     }
 }

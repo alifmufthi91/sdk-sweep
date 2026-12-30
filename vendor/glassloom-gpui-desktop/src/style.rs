@@ -636,7 +636,10 @@ impl Style {
                         .first()
                         .map(|stop| stop.color)
                         .unwrap_or_default(),
-                    BackgroundTag::PatternSlash => color.solid,
+                    BackgroundTag::PatternSlash
+                    | BackgroundTag::Edges
+                    | BackgroundTag::Bloom
+                    | BackgroundTag::InnerGlow => color.solid,
                 },
                 None => Hsla::default(),
             };

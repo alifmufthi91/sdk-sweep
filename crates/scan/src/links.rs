@@ -65,7 +65,7 @@ fn look(folder: &Path, progress: &Progress) -> Option<(Space, Vec<Outside>)> {
         if progress.is_cancelled() {
             return None;
         }
-        win::list(&dir, |entry| {
+        let _ = win::list(&dir, |entry| {
             if entry.is_link {
                 return;
             }

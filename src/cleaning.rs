@@ -1,28 +1,32 @@
 //! Choosing items, the Review screen and the progress of a cleaning.
 //! The rules themselves are in `sweep-clean`. This only shows and asks.
-use std::ops::Range;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::mpsc::{TryRecvError, channel};
 use std::time::Duration;
 
-use glassloom::GlassCheckbox;
 use glassloom::gpui::{
-    AnyElement, App, Context, Div, FontWeight, Hsla, Rgba, SharedString, Window, div, prelude::*, px,
-    relative, rgb, uniform_list,
+    AnyElement, App, Context, Div, Rgba, SharedString, Window, div, prelude::*, px, rgb,
 };
 use sweep_clean::{
-    Entry, Limits, Method, Outcome, Outcomes, Progress, Review, clean, review, review_copy,
-    review_project,
+    Entry, Limits, Method, Outcome, Outcomes, Progress, Review, Status, clean, review, review_copy,
+    review_project, status,
 };
-use sweep_scan::{Item, size_label};
+use sweep_scan::{Category, Item, size_label};
 
-use crate::extras::Extra;
-use crate::glass::Glass;
-use crate::{CHECK, MARGIN, SMALL, Sweep, TEXT, big, data, heading, map, rule, small, store};
+use crate::extras::{Dialog, Extra, dialog, half_rows, page_head};
+use crate::tube::{Part, Tube};
+use crate::ui::{
+    self, AMBER, FOR_GOOD, Face, INK, Kind, MEDIUM, MUTE, Press, TO_BIN, WARN, badge, button, footer, glass, line,
+    mute, scroller, sheet, short, stage, white,
+};
+use crate::{Fit, Sweep, data, store};
 
-/// What the screen over the treemap is doing.
+/// A warning that is nothing to worry about.
+const RECENT: &str = "Changed in the last 24 hours";
+
+/// What is shown instead of or on top of Browse.
 pub enum Screen {
     Checking { cancel: Arc<AtomicBool>, count: usize },
     /// `large` allows deleting for good what doesn't fit in the Recycle Bin.
@@ -33,19 +37,8 @@ pub enum Screen {
     Extra(Box<Extra>),
 }
 
-impl Screen {
-    fn review(&self) -> Option<(&Review, bool)> {
-        match self {
-            Self::Checking { .. } | Self::Extra(_) => None,
-            Self::Ready { review, large }
-            | Self::Working { review, large, .. }
-            | Self::Done { review, large, .. } => Some((review, *large)),
-        }
-    }
-}
-
 /// What will happen to an entry, in the order the screen lists them.
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum Fate {
     ForGood,
     Bin,
@@ -58,17 +51,6 @@ fn fate(entry: &Entry, large: bool) -> Fate {
         Method::TooBig if large => Fate::ForGood,
         Method::Recycle => Fate::Bin,
         Method::TooBig | Method::Blocked(_) => Fate::Stays,
-    }
-}
-
-fn plan(entry: &Entry, large: bool) -> String {
-    match entry.method() {
-        Method::Command(tool) => format!("Deleted for good with {}", tool.label),
-        Method::Delete => "Deleted for good".into(),
-        Method::Recycle => "Moved to the Recycle Bin".into(),
-        Method::TooBig if large => "Too big for the bin, deleted for good".into(),
-        Method::TooBig => "Stays, too big for the Recycle Bin".into(),
-        Method::Blocked(_) => "Stays".into(),
     }
 }
 
@@ -118,18 +100,16 @@ impl Sweep {
         }
         self.forget_missing();
         let selected = self.selected.clone();
-        let open = self.zoom;
-        self.morph_from_here();
         self.regroup();
         // In the cleanup view the item moves to another group. Follow it there.
         if self.selected.is_none()
-            && open.is_some()
             && let (Some(path), Some(report)) = (selected, &self.report)
         {
-            let holds = |g: &data::Group| g.items.iter().any(|i| report.items[*i].path == path);
-            self.zoom = self.groups.iter().position(holds);
-            self.opening = self.zoom.is_some();
-            self.selected = self.zoom.map(|_| path);
+            let holds = |g: &&data::Group| g.items.iter().any(|i| report.items[*i].path == path);
+            if let Some(group) = self.groups.iter().find(holds) {
+                self.current.insert(self.grouping, group.key.clone());
+                self.selected = Some(path);
+            }
         }
         cx.notify();
     }
@@ -162,50 +142,32 @@ impl Sweep {
     }
 
     /// The button that starts it, below a project or something that belongs to one.
-    pub fn project_button(&self, project: PathBuf, glass: Glass, cx: &mut Context<Self>) -> AnyElement {
+    pub fn project_button(&self, project: PathBuf, cx: &mut Context<Self>) -> Press {
         let view = cx.weak_entity();
         let start = move |_: &mut Window, cx: &mut App| {
             let _ = view.update(cx, |this, cx| this.start_project_review(project.clone(), cx));
         };
-        let button = glass.button("delete-project", "Delete whole project…", 180., 30., start);
-        let ready = self.running.is_none() && self.keeps.is_ok();
-        div().mx(px(-8.)).flex().child(button.disabled(!ready)).into_any_element()
+        button("delete-project", Kind::Quiet, "Delete whole project…", start)
+            .enabled(self.running.is_none() && self.keeps.is_ok())
     }
 
-    /// What would be lost with a project, and the box to agree to that.
-    fn losses(&self, review: &Review, ink: Rgba, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        const MOST: usize = 5;
-        let losses: Vec<String> = review.entries().iter().flat_map(|e| e.losses()).cloned().collect();
-        if losses.is_empty() {
-            return vec![small("Everything in it is committed and pushed, as far as Git knows.")];
+    /// Checks things again that couldn't be cleaned. Like everything else, they are only
+    /// cleaned after another look at the Review.
+    fn retry(&mut self, paths: &[PathBuf], cx: &mut Context<Self>) {
+        let Some(Screen::Done { review: done, .. }) = &self.screen else { return };
+        let entries = done.entries().iter().filter(|e| paths.contains(&e.item().path));
+        let entries: Vec<(Item, bool)> = entries.map(|e| (e.item().clone(), e.whole_project())).collect();
+        let Some((first, project)) = entries.first().cloned() else { return };
+        self.screen = None;
+        if project {
+            self.start_project_review(first.path, cx);
+        } else if status(&first).0 == Status::Uninstall {
+            self.start_copy_review(first, cx);
+        } else {
+            let items: Vec<Item> = entries.into_iter().map(|e| e.0).collect();
+            let count = items.len();
+            self.check(count, move |limits, cancel| review(&items, limits, cancel), cx);
         }
-        let mut out = vec![heading("Exists nowhere else, once the Recycle Bin is emptied")];
-        out.extend(losses.iter().take(MOST).map(|l| div().child(l.clone()).into_any_element()));
-        if losses.len() > MOST {
-            out.push(small(format!("And {} more", losses.len() - MOST)));
-        }
-        let view = cx.weak_entity();
-        let change = move |on, _: &mut Window, cx: &mut App| {
-            let _ = view.update(cx, |this, cx| {
-                if let Some(Screen::Ready { review, .. }) = &mut this.screen {
-                    review.accept_losses(on);
-                }
-                cx.notify();
-            });
-        };
-        let text = "I don't need this work any more";
-        let check = GlassCheckbox::new("losses", text, review.losses_accepted(), change);
-        out.push(
-            div()
-                .flex()
-                .items_center()
-                .gap(px(10.))
-                .py(px(8.))
-                .child(outlined(ink).child(check.labels_hidden(true)))
-                .child(text)
-                .into_any_element(),
-        );
-        out
     }
 
     /// Runs a review and shows it.
@@ -221,8 +183,7 @@ impl Sweep {
         }
         let cancel = Arc::new(AtomicBool::new(false));
         self.screen = Some(Screen::Checking { cancel: cancel.clone(), count });
-        self.hover = None;
-        self.scroll_to_top();
+        self.scroll_pages_to_top();
         self.in_background(
             move || review(&limits, &cancel),
             |this, result, _| {
@@ -250,6 +211,7 @@ impl Sweep {
             large,
             progress: progress.clone(),
         });
+        self.scroll_pages_to_top();
         let shown = review.clone();
         let watched = progress.clone();
         self.in_background(
@@ -268,6 +230,7 @@ impl Sweep {
                     shown.entries().iter().map(|e| e.item().path.clone()).collect();
                 let outcomes = watched.done();
                 this.screen = Some(Screen::Done { review: shown, large, outcomes, problem });
+                this.scroll_pages_to_top();
                 this.chosen.retain(|path| !folders.contains(path));
                 this.start_scan(Some(("what was cleaned".into(), folders)), cx);
             },
@@ -318,16 +281,22 @@ impl Sweep {
             Some(Screen::Extra(extra)) if extra.busy() => {}
             Some(Screen::Ready { .. } | Screen::Done { .. } | Screen::Extra(_)) => {
                 self.screen = None;
-                self.scroll_to_top();
+                self.scroll_pages_to_top();
             }
         }
         cx.notify();
     }
 
+    fn scroll_pages_to_top(&mut self) {
+        self.scrolls.page = Default::default();
+        self.scrolls.second = Default::default();
+        self.scrolls.third = Default::default();
+    }
+
     // Drawing
 
-    /// The controls for choosing, below the lists in the side panel.
-    pub fn choice_bar(&self, glass: Glass, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+    /// The bar over the panel that says what is chosen.
+    pub fn chosen_bar(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
         let chosen = self.chosen_items();
         if chosen.is_empty() {
             return None;
@@ -345,342 +314,616 @@ impl Sweep {
                 cx.notify();
             });
         };
+        let ready = self.running.is_none();
         let text = format!("{} chosen, frees {}", items(chosen.len()), size_label(bytes));
-        Some(
-            div().flex().flex_col().gap(px(6.)).child(heading(text)).child(
-                div()
-                    .flex()
-                    .justify_between()
-                    .child(
-                        glass
-                            .action("review", "Review…", 150., review)
-                            .disabled(self.running.is_some()),
-                    )
-                    .child(glass.button("clear", "Clear", 70., 30., clear)),
-            ),
-        )
-    }
-
-    pub fn checkbox(&self, item: &Item, ink: Rgba, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let view = cx.weak_entity();
-        let path = item.path.clone();
-        let id = SharedString::from(format!("choose {}", path.display()));
-        let label = format!("Choose {}", data::names(item).0);
-        let chosen = self.chosen.contains(&item.path);
-        let press = move |chosen, _: &mut Window, cx: &mut App| {
-            let _ = view.update(cx, |this, cx| this.choose(path.clone(), chosen, cx));
-        };
-        div()
-            .size(px(CHECK))
-            .flex_none()
-            // Otherwise a click would open the row as well.
-            .on_mouse_down(glassloom::gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .when(self.can_choose(item), |d| {
-                let check = GlassCheckbox::new(id, label, chosen, press).labels_hidden(true);
-                d.child(outlined(ink).child(check))
-            })
-    }
-
-    pub fn cleaning_screen(
-        &self,
-        glass: Glass,
-        window: &Window,
-        cx: &mut Context<Self>,
-    ) -> Option<impl IntoElement + use<>> {
-        let cleaning = self.screen.as_ref()?;
-        let (surface, ink) = glass.screen(24., window);
-        let view = cx.weak_entity();
-        let press = |f: fn(&mut Self, &mut Context<Self>)| {
-            let view = view.clone();
-            move |_: &mut Window, cx: &mut App| drop(view.update(cx, f))
-        };
-        let mut buttons = Vec::new();
-        let mut content: Vec<AnyElement> = Vec::new();
-        let count = |n: usize, bytes: u64| format!("{}, {}", items(n), size_label(bytes));
-        match cleaning {
-            Screen::Extra(extra) => {
-                (content, buttons) = self.extra_screen(extra, glass, ink, window, cx);
-            }
-            Screen::Checking { count, .. } => {
-                content.push(big("Checking…".into()));
-                content.push(small(format!(
-                    "Looking at {} again to see what can be cleaned. Nothing is changed yet.",
-                    items(*count)
-                )));
-                content.push(div().flex_1().into_any_element());
-                let close = press(Self::close_cleaning);
-                buttons.push(glass.button("cancel", "Cancel", 100., 34., close).into_any_element());
-            }
-            Screen::Ready { review, large } => {
-                let of = |f| sum(review, move |e| fate(e, *large) == f);
-                let (good, mut bin, stay) = (of(Fate::ForGood), of(Fate::Bin), of(Fate::Stays));
-                // Files shared between both only come back once the bin is emptied as well.
-                let all = sum(review, |e| fate(e, *large) != Fate::Stays);
-                bin.1 = all.1 - good.1;
-                let project = review.entries().iter().any(|e| e.whole_project() && !e.blocked());
-                content.push(big(if project {
-                    "Delete the whole project?".into()
-                } else {
-                    "Review before cleaning".into()
-                }));
-                let mut lines = Vec::new();
-                if good.0 > 0 {
-                    lines.push(format!("Deleted for good: {}", count(good.0, good.1)));
-                }
-                if bin.0 > 0 {
-                    let text = count(bin.0, bin.1);
-                    lines.push(format!("To the Recycle Bin: {text}. Empty it to get the space back"));
-                }
-                if stay.0 > 0 {
-                    lines.push(format!("Stays: {}", items(stay.0)));
-                }
-                content.extend(lines.into_iter().map(|l| div().child(l).into_any_element()));
-                content.push(rule(ink));
-                let entries = self.entries(review, *large, ink, window, cx);
-                if project {
-                    // Only one entry, so what would be lost fits right below it.
-                    content.push(
-                        div().h(px(70.)).flex_none().flex().flex_col().child(entries).into_any_element(),
-                    );
-                    content.push(div().h(px(10.)).into_any_element());
-                    content.extend(self.losses(review, ink, cx));
-                    content.push(div().flex_1().into_any_element());
-                } else {
-                    content.push(entries);
-                }
-                let big_ones = sum(review, |e| matches!(e.method(), Method::TooBig));
-                if big_ones.0 > 0 {
-                    let text = format!(
-                        "Also delete for good what doesn't fit in the Recycle Bin: {}",
-                        count(big_ones.0, big_ones.1)
-                    );
-                    let view = view.clone();
-                    let change = move |on, _: &mut Window, cx: &mut App| {
-                        let _ = view.update(cx, |this, cx| {
-                            if let Some(Screen::Ready { large, .. }) = &mut this.screen {
-                                *large = on;
-                            }
-                            cx.notify();
-                        });
-                    };
-                    let check = GlassCheckbox::new("large", text.clone(), *large, change).labels_hidden(true);
-                    content.push(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(10.))
-                            .child(outlined(ink).child(check))
-                            .child(text)
-                            .into_any_element(),
-                    );
-                }
-                let total = (good.0 + bin.0, good.1 + bin.1);
-                let close = press(Self::close_cleaning);
-                buttons.push(glass.button("cancel", "Cancel", 100., 34., close).into_any_element());
-                let label = if project {
-                    format!("Delete project, {}", size_label(total.1))
-                } else {
-                    format!("Clean {}", count(total.0, total.1))
-                };
-                let start = press(Self::start_cleaning);
-                buttons.push(
-                    glass
-                        .action("clean", label, 230., start)
-                        .disabled(total.0 == 0 || review.needs_acceptance())
-                        .into_any_element(),
-                );
-            }
-            Screen::Working { review, large, progress } => {
-                let all = review.entries().len();
-                content.push(big("Cleaning…".into()));
-                content.push(small(if progress.stopping() {
-                    "Stopping after the current item.".to_string()
-                } else {
-                    format!("{} of {}", progress.done().len(), items(all))
-                }));
-                let done = progress.done().len() as f32 / all.max(1) as f32;
-                content.push(
-                    div()
-                        .my(px(6.))
-                        .h(px(6.))
-                        .flex_none()
-                        .rounded(px(3.))
-                        .bg(Hsla::from(ink).opacity(0.18))
-                        .child(div().h_full().w(relative(done)).rounded(px(3.)).bg(rgb(0x0083ff)))
-                        .into_any_element(),
-                );
-                content.push(self.entries(review, *large, ink, window, cx));
-                let stop = press(|this, cx| {
-                    if let Some(Screen::Working { progress, .. }) = &this.screen {
-                        progress.stop();
-                    }
-                    cx.notify();
-                });
-                let button = glass.button("stop", "Stop", 100., 34., stop);
-                buttons.push(button.disabled(progress.stopping()).into_any_element());
-            }
-            Screen::Done { review, large, outcomes, problem } => {
-                let (mut freed, mut binned, mut left) = (0, 0, 0);
-                for (_, outcome) in outcomes {
-                    match outcome {
-                        Outcome::Deleted { bytes } | Outcome::Uninstalled { bytes } => freed += bytes,
-                        Outcome::Recycled { bytes, .. } => binned += bytes,
-                        Outcome::Partly { bytes, .. } => {
-                            freed += bytes;
-                            left += 1;
-                        }
-                        Outcome::Skipped { .. } => left += 1,
-                        Outcome::Restored { .. } => {}
-                    }
-                }
-                // What the removed folders shared with each other counts once the bin is emptied.
-                let ended = |wanted: fn(&Outcome) -> bool| {
-                    review.freed_by(|e| {
-                        outcomes.iter().any(|(path, o)| *path == e.item().path && wanted(o))
-                    })
-                };
-                if binned > 0 {
-                    let deleted = ended(|o| matches!(o, Outcome::Deleted { .. }));
-                    let both = ended(|o| {
-                        matches!(o, Outcome::Deleted { .. } | Outcome::Recycled { .. })
-                    });
-                    binned = binned.max(both - deleted);
-                }
-                if freed == 0 && binned > 0 {
-                    content.push(big(format!("{} moved to the Recycle Bin", size_label(binned))));
-                    content.push(small("Empty it to get the space back."));
-                } else {
-                    content.push(big(format!("{} deleted", size_label(freed))));
-                }
-                if freed > 0 && binned > 0 {
-                    content.push(small(format!(
-                        "{} moved to the Recycle Bin. Empty it to get the space back.",
-                        size_label(binned)
-                    )));
-                }
-                if left > 0 {
-                    content.push(small(format!("{} not cleaned completely. See why below.", items(left))));
-                }
-                content.extend(problem.clone().map(small));
-                content.push(rule(ink));
-                content.push(self.entries(review, *large, ink, window, cx));
-                let close = press(Self::close_cleaning);
-                buttons.push(glass.action("done", "Done", 100., close).into_any_element());
-            }
-        }
-        // Slides up a little and fades in when it opens.
-        let shown = self.screen_progress();
         Some(
             div()
                 .absolute()
-                .inset(px(MARGIN))
-                .top(px(MARGIN + 28. * (1. - shown)))
+                .left(px(12.))
+                .right(px(12.))
+                .bottom(px(12.))
+                .h(px(60.))
                 .occlude()
-                .text_color(ink)
-                .child(surface)
+                .child(glass(Face::Chosen, 30.))
                 .child(
                     div()
                         .relative()
                         .size_full()
-                        .p(px(28.))
+                        .pl(px(22.))
+                        .pr(px(8.))
                         .flex()
-                        .flex_col()
+                        .items_center()
                         .gap(px(6.))
-                        .opacity(shown)
-                        .children(content)
-                        .child(rule(ink))
-                        .child(div().flex().justify_between().children(buttons)),
+                        .child(short(text).flex_1().font_weight(MEDIUM))
+                        .child(button("clear", Kind::Bare, "Clear", clear))
+                        .child(button("review", Kind::Main, "Review…", review).enabled(ready)),
                 ),
         )
     }
 
-    /// The list of entries with what will happen, is happening or has happened to each.
-    fn entries(
+    /// Pages that replace Browse.
+    pub fn cleaning_page(&self, fit: Fit, cx: &mut Context<Self>) -> Option<AnyElement> {
+        match self.screen.as_ref()? {
+            Screen::Extra(extra) => self.extra_page(extra, fit, cx),
+            Screen::Checking { .. } => None,
+            Screen::Ready { review, .. } if is_project(review) => None,
+            Screen::Ready { review, large } => Some(self.review_page(review, *large, fit, cx)),
+            Screen::Working { review, large, progress } => {
+                Some(self.working_page(review, *large, progress, fit, cx))
+            }
+            Screen::Done { review, large, outcomes, problem } => {
+                Some(self.result_page(review, *large, outcomes, problem.as_deref(), fit, cx))
+            }
+        }
+    }
+
+    /// Dialogs on top of Browse.
+    pub fn cleaning_dialog(&self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        match self.screen.as_ref()? {
+            Screen::Extra(extra) => self.extra_dialog(extra, window, cx),
+            Screen::Checking { count, cancel } => {
+                let stopping = cancel.load(Relaxed);
+                let text = format!(
+                    "Looking at {} again to see what can be cleaned. Nothing is changed yet.",
+                    items(*count)
+                );
+                let close = self.closer(cx);
+                let body = div().flex().items_center().gap(px(14.)).child(ui::spinner());
+                let content = Dialog {
+                    title: "Checking…".into(),
+                    note: String::new(),
+                    width: 560.,
+                    body: vec![body.child(div().flex_1().min_w_0().child(text)).into_any_element()],
+                    buttons: vec![button("cancel", Kind::Bare, "Cancel", close).enabled(!stopping)],
+                };
+                Some(dialog(content, &self.scrolls.page, window).into_any_element())
+            }
+            Screen::Ready { review, .. } if is_project(review) => Some(self.project_dialog(review, window, cx)),
+            _ => None,
+        }
+    }
+
+    pub fn closer(&self, cx: &mut Context<Self>) -> impl Fn(&mut Window, &mut App) + 'static {
+        let view = cx.weak_entity();
+        move |_, cx| drop(view.update(cx, Self::close_cleaning))
+    }
+
+    fn cleaner(&self, cx: &mut Context<Self>) -> impl Fn(&mut Window, &mut App) + 'static {
+        let view = cx.weak_entity();
+        move |_, cx| drop(view.update(cx, Self::start_cleaning))
+    }
+
+    pub fn task_tube(&self, id: &'static str, fit: Fit) -> Tube<'_> {
+        Tube {
+            id,
+            motion: &self.motion,
+            width: fit.width,
+            height: fit.pick(92., 68.),
+            ends: 22.,
+            compact: fit.compact,
+        }
+    }
+
+    fn project_dialog(&self, review: &Review, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        const MOST: usize = 8;
+        let Some(entry) = review.entries().first() else { return div().into_any_element() };
+        let (name, _) = data::names(entry.item());
+        let size = size_label(entry.bytes());
+        let mut body = Vec::new();
+        if let Method::Blocked(why) = entry.method() {
+            body.push(div().text_size(px(16.)).font_weight(MEDIUM).child("It stays").into_any_element());
+            body.push(div().mt(px(6.)).text_color(mute()).child(why.clone()).into_any_element());
+        } else {
+            let text = div()
+                .flex_1()
+                .min_w_0()
+                .child(short(format!("{name}, {size}")).text_size(px(16.)).line_height(px(22.)).font_weight(MEDIUM))
+                .child(div().text_color(mute()).child("To the Recycle Bin. Empty it to get the space back."));
+            body.push(
+                div().flex().items_center().gap(px(14.)).child(badge("bin", TO_BIN)).child(text).into_any_element(),
+            );
+            for warning in entry.warnings() {
+                let color = rgb(if warning == RECENT { MUTE } else { WARN });
+                body.push(div().mt(px(10.)).text_color(color).child(warning.clone()).into_any_element());
+            }
+            let losses = entry.losses();
+            if losses.is_empty() {
+                let text = "Everything in it is committed and pushed, as far as Git knows.";
+                body.push(div().mt(px(14.)).text_color(mute()).child(text).into_any_element());
+            } else {
+                let more = losses.len().saturating_sub(MOST);
+                let lines = losses.iter().take(MOST).cloned();
+                let lines = lines.chain((more > 0).then(|| format!("And {more} more")));
+                let lines = lines.map(|loss| {
+                    div().flex().gap(px(10.)).child("•").child(div().flex_1().min_w_0().child(loss))
+                });
+                let view = cx.weak_entity();
+                let accepted = review.losses_accepted();
+                let change = move |_: &mut Window, cx: &mut App| {
+                    let _ = view.update(cx, |this, cx| {
+                        if let Some(Screen::Ready { review, .. }) = &mut this.screen {
+                            review.accept_losses(!accepted);
+                        }
+                        cx.notify();
+                    });
+                };
+                body.push(
+                    div()
+                        .relative()
+                        .mt(px(18.))
+                        .px(px(18.))
+                        .pt(px(16.))
+                        .pb(px(8.))
+                        .rounded(px(20.))
+                        .bg(glassloom::gpui::rgba(0xffc44f1a))
+                        .child(ui::ring(20., glassloom::gpui::rgba(0xffc44f66).into()))
+                        .child(
+                            div()
+                                .font_weight(MEDIUM)
+                                .text_color(rgb(WARN))
+                                .child("Exists nowhere else, once the Recycle Bin is emptied"),
+                        )
+                        .child(div().mt(px(8.)).mb(px(6.)).flex().flex_col().gap(px(2.)).children(lines))
+                        .child(labeled_tick("losses", accepted, "I don't need this work any more", change))
+                        .into_any_element(),
+                );
+            }
+        }
+        let clean = button("clean", Kind::Main, format!("Delete project, {size}"), self.cleaner(cx));
+        let content = Dialog {
+            title: "Delete the whole project?".into(),
+            note: entry.item().path.display().to_string(),
+            width: 560.,
+            body,
+            buttons: vec![
+                button("cancel", Kind::Bare, "Cancel", self.closer(cx)),
+                clean.enabled(!entry.blocked() && !review.needs_acceptance()),
+            ],
+        };
+        dialog(content, &self.scrolls.page, window).into_any_element()
+    }
+
+    fn review_page(&self, review: &Review, large: bool, fit: Fit, cx: &mut Context<Self>) -> AnyElement {
+        let of = |f| sum(review, move |e| fate(e, large) == f);
+        let (good, mut bin, stay) = (of(Fate::ForGood), of(Fate::Bin), of(Fate::Stays));
+        // Files shared between both only come back once the bin is emptied as well.
+        let all = sum(review, |e| fate(e, large) != Fate::Stays);
+        bin.1 = all.1 - good.1;
+        let mut parts = Vec::new();
+        if good.0 > 0 {
+            parts.push(Part::new("Deleted for good", good.1, FOR_GOOD));
+        }
+        if bin.0 > 0 {
+            parts.push(Part::new("To the Recycle Bin", bin.1, TO_BIN));
+        }
+        let tube = self.task_tube("review", fit);
+        let tube = if parts.is_empty() { tube.empty() } else { tube.draw(parts, all.1, None, None, None) };
+        let panel = |f: Fate, cx: &mut Context<Self>| {
+            let (sign, color, title, note, sums, handle) = match f {
+                Fate::ForGood => ("cross", FOR_GOOD, "Deleted for good", "cannot be restored", good, &self.scrolls.page),
+                Fate::Bin => ("bin", TO_BIN, "To the Recycle Bin", "can be restored", bin, &self.scrolls.second),
+                Fate::Stays => ("careful", AMBER, "Stays", "can't be cleaned now", stay, &self.scrolls.third),
+            };
+            let rows: Vec<AnyElement> = review
+                .entries()
+                .iter()
+                .filter(|e| fate(e, large) == f)
+                .map(|e| self.review_row(e, cx).into_any_element())
+                .collect();
+            let size = if f == Fate::Stays { String::new() } else { size_label(sums.1) };
+            (!rows.is_empty()).then(|| {
+                let id = title;
+                let content = div().pl(px(22.)).pr(px(10.)).children(rows);
+                outcome_panel(sign, color, title, format!("{}, {note}", items(sums.0)), size)
+                    .flex_grow()
+                    .flex_basis(px(if f == Fate::ForGood { 620. } else { 440. }))
+                    .child(scroller(id, handle, content))
+            })
+        };
+        let panels = [panel(Fate::ForGood, cx), panel(Fate::Bin, cx), panel(Fate::Stays, cx)];
+        let left_out = review.entries().is_empty();
+        let big = sum(review, |e| matches!(e.method(), Method::TooBig));
+        let view = cx.weak_entity();
+        let too_big = (big.0 > 0).then(|| {
+            let text = format!(
+                "Also delete for good what doesn't fit in the Recycle Bin: {}, {}",
+                items(big.0),
+                size_label(big.1)
+            );
+            let change = move |_: &mut Window, cx: &mut App| {
+                let _ = view.update(cx, |this, cx| {
+                    if let Some(Screen::Ready { large, .. }) = &mut this.screen {
+                        *large = !*large;
+                    }
+                    cx.notify();
+                });
+            };
+            div().flex_none().mt(px(8.)).px(px(4.)).child(labeled_tick("large", large, &text, change))
+        });
+        let summary = match (good.0, bin.0) {
+            (0, 0) => "Nothing chosen".into(),
+            (_, 0) => format!("{} free right away", size_label(good.1)),
+            (0, _) => format!("{} free once you empty the bin", size_label(bin.1)),
+            _ => format!(
+                "{} free right away, {} once you empty the bin",
+                size_label(good.1),
+                size_label(bin.1)
+            ),
+        };
+        let clean = format!("Clean {}, {}", items(good.0 + bin.0), size_label(all.1));
+        div()
+            .flex_1()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .child(page_head(
+                Some(Box::new(self.closer(cx))),
+                "Review before cleaning",
+                "Nothing has been removed yet.".into(),
+                Some((size_label(all.1), items(good.0 + bin.0))),
+            ))
+            .child(div().mt(px(fit.pick(22., 14.))).child(tube))
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .mt(px(fit.pick(26., 20.)))
+                    .flex()
+                    .gap(px(20.))
+                    .children(panels.into_iter().flatten())
+                    .when(left_out, |d| {
+                        d.child(
+                            div()
+                                .p(px(4.))
+                                .pt(px(20.))
+                                .text_color(mute())
+                                .child("You left everything out. Go back to choose items."),
+                        )
+                    }),
+            )
+            .children(too_big)
+            .child(footer(
+                summary,
+                vec![
+                    button("cancel", Kind::Bare, "Cancel", self.closer(cx)),
+                    button("clean", Kind::Main, clean, self.cleaner(cx))
+                        .enabled(good.0 + bin.0 > 0 && !review.needs_acceptance()),
+                ],
+            ))
+            .into_any_element()
+    }
+
+    fn review_row(&self, entry: &Entry, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let item = entry.item();
+        let (name, detail) = data::names(item);
+        let mut warnings: Vec<String> = entry.warnings().iter().filter(|w| *w != RECENT).cloned().collect();
+        warnings.extend(shares(entry.freed(), entry.bytes()));
+        let mut quiet: Vec<String> =
+            entry.warnings().iter().filter(|w| *w == RECENT).cloned().collect();
+        match entry.method() {
+            Method::Command(tool) => quiet.push(format!("Deleted with {}", tool.label)),
+            Method::TooBig => warnings.insert(0, "Too big for the Recycle Bin".into()),
+            Method::Blocked(why) => warnings = vec![why.clone()],
+            Method::Delete | Method::Recycle => {}
+        }
+        let (view, path) = (cx.weak_entity(), item.path.clone());
+        let leave = move |_: &mut Window, cx: &mut App| {
+            let _ = view.update(cx, |this, cx| {
+                if let Some(Screen::Ready { review, .. }) = &mut this.screen {
+                    review.remove(&path);
+                }
+                this.chosen.remove(&path);
+                cx.notify();
+            });
+        };
+        let id = SharedString::from(format!("leave {}", item.path.display()));
+        div()
+            .py(px(10.))
+            .flex()
+            .items_center()
+            .gap(px(12.))
+            .border_b_1()
+            .border_color(line())
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .child(titled(name, detail))
+                    .child(small_path(item))
+                    .children(warnings.into_iter().map(|w| {
+                        div().text_size(px(13.)).line_height(px(18.)).text_color(rgb(WARN)).child(w)
+                    }))
+                    .when(!quiet.is_empty(), |d| {
+                        d.child(div().text_size(px(12.5)).line_height(px(17.)).text_color(mute()).child(quiet.join(". ")))
+                    }),
+            )
+            .child(div().flex_none().child(size_label(entry.bytes())))
+            .child(ui::sized_button(id, Kind::Bare, "Leave out", 44., 13., 12., leave))
+    }
+
+    fn working_page(
         &self,
         review: &Review,
         large: bool,
-        ink: Rgba,
-        window: &Window,
+        progress: &Progress,
+        fit: Fit,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        const SIDE: f32 = 290.;
-        const REMOVE: f32 = 80.;
-        let mut order: Vec<usize> = (0..review.entries().len()).collect();
-        // The fate as reviewed, so that rows don't jump when the large ones are allowed.
-        order.sort_by_key(|i| fate(&review.entries()[*i], false));
-        let width = f32::from(window.viewport_size().width) - 2. * MARGIN - 2. * 28.;
-        let rows = uniform_list(
-            "entries",
-            order.len(),
-            cx.processor(move |this, range: Range<usize>, window, cx| {
-                let Some(cleaning) = &this.screen else { return Vec::new() };
-                let Some((review, _)) = cleaning.review() else { return Vec::new() };
-                let project = review.entries().iter().any(|e| e.whole_project());
-                let choosing = matches!(cleaning, Screen::Ready { .. }) && !project;
-                let room = width - SIDE - if choosing { REMOVE } else { 0. } - 30.;
-                order[range]
-                    .iter()
-                    .filter_map(|i| review.entries().get(*i))
-                    .map(|entry| {
-                        let item = entry.item();
-                        let (title, detail) = data::names(item);
-                        let title = format!("{title}  {detail}");
-                        let (result, note) = describe(cleaning, entry, large);
-                        let path = item.path.display().to_string();
-                        let id = SharedString::from(format!("leave {path}"));
-                        let leave = {
-                            let (view, path) = (cx.weak_entity(), item.path.clone());
-                            move |_: &mut Window, cx: &mut App| {
-                                let _ = view.update(cx, |this, cx| {
-                                    if let Some(Screen::Ready { review, .. }) = &mut this.screen {
-                                        review.remove(&path);
-                                    }
-                                    this.chosen.remove(&path);
-                                    cx.notify();
-                                });
-                            }
-                        };
-                        let glass = Glass { strength: 0., solid: this.settings.solid };
-                        div()
-                            .h(px(66.))
-                            .w_full()
-                            .flex()
-                            .items_center()
-                            .gap(px(10.))
-                            .border_b_1()
-                            .border_color(Hsla::from(ink).opacity(0.10))
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .child(
-                                        div()
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .child(map::shorten(title, room * 0.93, TEXT, window)),
-                                    )
-                                    .child(small(map::shorten(path, room, 12., window)))
-                                    .children((!note.is_empty()).then(|| {
-                                        small(map::shorten(note, room, 12., window))
-                                    })),
-                            )
-                            .child(
-                                div()
-                                    .w(px(SIDE))
-                                    .flex_none()
-                                    .flex()
-                                    .flex_col()
-                                    .items_end()
-                                    .child(size_label(entry.bytes()))
-                                    .child(div().text_size(px(SMALL)).child(result)),
-                            )
-                            .when(choosing, |d| {
-                                d.child(glass.button(id, "Leave out", REMOVE, 28., leave))
-                            })
-                    })
-                    .collect::<Vec<_>>()
-            }),
-        );
-        rows.track_scroll(self.list.clone()).flex_1().min_h_0().into_any_element()
+        let (done, now) = (progress.done(), progress.current());
+        let all: Vec<&Entry> = review.entries().iter().filter(|e| fate(e, large) != Fate::Stays).collect();
+        let ended = |e: &Entry| done.iter().find(|o| o.0 == e.item().path).map(|o| &o.1);
+        let current = |e: &Entry| now.as_ref() == Some(&e.item().path);
+        let parts = all.iter().map(|e| {
+            let mut part = Part::new(data::names(e.item()).0, e.bytes(), hue(fate(e, large)));
+            if let Some(outcome) = ended(e) {
+                let gone = matches!(outcome, Outcome::Deleted { .. } | Outcome::Recycled { .. });
+                (part.level, part.ink) = if gone { (0., MUTE) } else { (1., part.ink) };
+            } else if current(e) {
+                (part.level, part.labeled) = (0.46, false);
+            }
+            part
+        });
+        let scale = all.iter().map(|e| e.bytes()).sum();
+        let tube = self.task_tube("clean", fit).draw(parts.collect(), scale, None, None, None);
+        let rows = all.iter().map(|e| {
+            let (state, step) = match ended(e) {
+                Some(outcome) => (said(outcome), Step::Ended(gone(outcome).then_some(fate(e, large)))),
+                None if current(e) => ("Cleaning…".into(), Step::Now),
+                None => ("Waiting".into(), Step::Waiting),
+            };
+            result_row(e, state, step, fit).into_any_element()
+        });
+        let freed: u64 = done
+            .iter()
+            .map(|(_, o)| match o {
+                Outcome::Deleted { bytes } | Outcome::Partly { bytes, .. } => *bytes,
+                _ => 0,
+            })
+            .sum();
+        let finished = all.iter().filter(|e| ended(e).is_some()).count();
+        let note = if progress.stopping() {
+            "Stopping after the current item.".to_string()
+        } else {
+            format!("{} of {}", (finished + 1).min(all.len()), items(all.len()))
+        };
+        let current = all.iter().find(|e| current(e));
+        let current = current.map_or(String::new(), |e| format!("Now: {}", data::names(e.item()).0));
+        let view = cx.weak_entity();
+        let stop = move |_: &mut Window, cx: &mut App| {
+            let _ = view.update(cx, |this, cx| {
+                if let Some(Screen::Working { progress, .. }) = &this.screen {
+                    progress.stop();
+                }
+                cx.notify();
+            });
+        };
+        div()
+            .flex_1()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .child(page_head(None, "Cleaning…", note, Some((size_label(freed), "deleted so far".into()))))
+            .child(div().mt(px(fit.pick(22., 14.))).child(tube))
+            .child(self.two_columns("cleaning", rows.collect(), fit))
+            .child(footer(current, vec![button("stop", Kind::Bare, "Stop", stop).enabled(!progress.stopping())]))
+            .into_any_element()
+    }
+
+    fn two_columns(&self, id: &'static str, rows: Vec<AnyElement>, fit: Fit) -> AnyElement {
+        sheet(Face::Sheet, 28.)
+            .flex_1()
+            .mt(px(fit.pick(26., 20.)))
+            .child(scroller(id, &self.scrolls.page, half_rows(rows).px(px(24.)).py(px(6.))))
+            .into_any_element()
+    }
+
+    fn result_page(
+        &self,
+        review: &Review,
+        large: bool,
+        outcomes: &Outcomes,
+        problem: Option<&str>,
+        fit: Fit,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let ended = |e: &Entry| outcomes.iter().find(|o| o.0 == e.item().path).map(|o| &o.1);
+        let (mut freed, mut binned) = (0, 0);
+        for (_, outcome) in outcomes {
+            match outcome {
+                Outcome::Deleted { bytes }
+                | Outcome::Uninstalled { bytes }
+                | Outcome::Partly { bytes, .. } => freed += bytes,
+                Outcome::Recycled { bytes, .. } => binned += bytes,
+                Outcome::Skipped { .. } | Outcome::Restored { .. } => {}
+            }
+        }
+        // What the removed folders shared with each other counts once the bin is emptied.
+        if binned > 0 {
+            let deleted = review.freed_by(|e| matches!(ended(e), Some(Outcome::Deleted { .. })));
+            let both = review.freed_by(|e| ended(e).is_some_and(gone));
+            binned = binned.max(both - deleted);
+        }
+        let (cleaned, failed): (Vec<&Entry>, Vec<&Entry>) =
+            review.entries().iter().partition(|e| ended(e).is_some_and(gone));
+
+        // What is left in the last scan, which may still hold what was just removed.
+        let here = |i: &&Item| i.inside.is_none() && !review.entries().iter().any(|e| e.item().path == i.path);
+        let items_left: Vec<&Item> = self.report.iter().flat_map(|r| &r.items).filter(here).collect();
+        let mut parts: Vec<Part> = Category::ALL
+            .into_iter()
+            .map(|kind| {
+                let bytes = items_left.iter().filter(|i| i.category == kind).map(|i| i.bytes).sum();
+                Part::new(kind.label(), bytes, data::category_color(kind))
+            })
+            .filter(|p| p.bytes > 0)
+            .collect();
+        parts.sort_by_key(|p| std::cmp::Reverse(p.bytes));
+        let failed_bytes: u64 = failed.iter().filter(|e| !e.whole_project()).map(|e| e.bytes()).sum();
+        if failed_bytes > 0 {
+            parts.push(Part::new("Not cleaned", failed_bytes, AMBER));
+        }
+        let left: u64 = parts.iter().map(|p| p.bytes).sum();
+        if binned > 0 {
+            parts.push(Part::new("Recycle Bin", binned, TO_BIN));
+        }
+        if freed > 0 {
+            parts.push(Part { color: None, level: 0., ink: INK, ..Part::new("Free again", freed, 0) });
+        }
+        let scale = parts.iter().map(|p| p.bytes).sum();
+        let tube = self.task_tube("result", fit);
+        let tube = if parts.is_empty() { tube.empty() } else { tube.draw(parts, scale, None, None, None) };
+
+        let title = match (freed, binned) {
+            (0, 0) => "Nothing was cleaned".into(),
+            (0, _) => format!("{} moved", size_label(binned)),
+            _ => format!("{} deleted", size_label(freed)),
+        };
+        let mut note = Vec::new();
+        if let Some(problem) = problem {
+            note.push(problem.to_string());
+        }
+        if !failed.is_empty() {
+            note.push(format!("{} could not be cleaned.", items(failed.len())));
+        }
+        if binned > 0 && freed > 0 {
+            note.push(format!("{} moved to the Recycle Bin.", size_label(binned)));
+        }
+        if binned > 0 {
+            let place = if freed > 0 { "" } else { "It is in the Recycle Bin. " };
+            note.push(format!("{place}Empty it to get the space back."));
+        } else if freed > 0 && failed.is_empty() {
+            note.push("The space is free again.".into());
+        }
+        let done = button("done", Kind::Main, "Done", self.closer(cx));
+        let row = |e: &&Entry| {
+            let state = ended(e).map_or("Not cleaned".into(), said);
+            result_row(e, state, Step::Ended(Some(fate(e, large))), fit).into_any_element()
+        };
+        let (body, foot) = if failed.is_empty() {
+            let rows = cleaned.iter().map(row).collect();
+            (self.two_columns("result", rows, fit), footer(format!("{} cleaned", items(cleaned.len())), vec![done]))
+        } else {
+            let ready = self.running.is_none();
+            let retry = |id: String, label: &'static str, paths: Vec<PathBuf>, cx: &mut Context<Self>| {
+                let view = cx.weak_entity();
+                button(id, if label == "Try again" { Kind::Quiet } else { Kind::Bare }, label, move |_, cx| {
+                    let _ = view.update(cx, |this, cx| this.retry(&paths, cx));
+                })
+            };
+            let rows: Vec<AnyElement> = failed
+                .iter()
+                .map(|e| {
+                    let item = e.item();
+                    let (name, _) = data::names(item);
+                    let why = match ended(e) {
+                        Some(Outcome::Skipped { why } | Outcome::Partly { why, .. }) => why.clone(),
+                        _ => "Sweep didn't get to it.".into(),
+                    };
+                    let partly = match ended(e) {
+                        Some(Outcome::Partly { bytes, .. }) => {
+                            Some(format!("{} of it is deleted, the rest stays.", size_label(*bytes)))
+                        }
+                        _ => None,
+                    };
+                    let again = retry(format!("again {}", item.path.display()), "Try again", vec![item.path.clone()], cx);
+                    div()
+                        .py(px(14.))
+                        .flex()
+                        .items_center()
+                        .gap(px(14.))
+                        .border_b_1()
+                        .border_color(line())
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .child(titled(name, size_label(e.bytes())))
+                                .child(small_path(item))
+                                .child(div().mt(px(6.)).text_color(rgb(WARN)).child(why))
+                                .children(partly.map(|p| div().text_size(px(13.)).text_color(mute()).child(p))),
+                        )
+                        .child(again.enabled(ready))
+                        .into_any_element()
+                })
+                .collect();
+            let bytes = failed.iter().map(|e| e.bytes()).sum();
+            let stays = outcome_panel(
+                "careful",
+                AMBER,
+                "Not cleaned",
+                format!("{}, still where {}", items(failed.len()), if failed.len() == 1 { "it was" } else { "they were" }),
+                size_label(bytes),
+            )
+            .flex_grow()
+            .flex_basis(px(620.))
+            .child(scroller("failed", &self.scrolls.page, div().pl(px(22.)).pr(px(16.)).children(rows)));
+            let gone = sheet(Face::Sheet, 28.)
+                .min_w_0()
+                .flex_grow()
+                .flex_basis(px(440.))
+                .child(panel_title(None, "Cleaned", items(cleaned.len()), size_label(freed + binned)))
+                .child(scroller(
+                    "cleaned",
+                    &self.scrolls.second,
+                    div().pl(px(22.)).pr(px(14.)).children(cleaned.iter().map(row)),
+                ));
+            let body = div()
+                .flex_1()
+                .min_h_0()
+                .mt(px(fit.pick(26., 20.)))
+                .flex()
+                .gap(px(20.))
+                .child(stays)
+                .child(gone)
+                .into_any_element();
+            let simple = |e: &&Entry| !e.whole_project() && status(e.item()).0.can_clean();
+            let paths: Vec<PathBuf> = failed.iter().copied().filter(simple).map(|e| e.item().path.clone()).collect();
+            let several = paths.len() > 1;
+            let mut buttons = Vec::new();
+            if several {
+                buttons.push(retry("again-all".into(), "Try all again", paths, cx).enabled(ready));
+            }
+            buttons.push(done);
+            (body, footer("Nothing else changed. You can also try later.", buttons))
+        };
+        div()
+            .flex_1()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .child(page_head(None, &title, note.join(" "), Some((size_label(left), "left in developer files".into()))))
+            .child(div().mt(px(fit.pick(22., 14.))).child(tube))
+            .child(body)
+            .child(foot)
+            .into_any_element()
+    }
+}
+
+fn is_project(review: &Review) -> bool {
+    review.entries().iter().any(Entry::whole_project)
+}
+
+fn hue(fate: Fate) -> u32 {
+    match fate {
+        Fate::ForGood => FOR_GOOD,
+        Fate::Bin => TO_BIN,
+        Fate::Stays => AMBER,
+    }
+}
+
+/// Whether an item is gone from where it was.
+fn gone(outcome: &Outcome) -> bool {
+    matches!(outcome, Outcome::Deleted { .. } | Outcome::Recycled { .. } | Outcome::Uninstalled { .. })
+}
+
+fn said(outcome: &Outcome) -> String {
+    match outcome {
+        Outcome::Deleted { .. } => "Deleted".into(),
+        Outcome::Recycled { .. } => "In the Recycle Bin".into(),
+        Outcome::Partly { .. } => "Partly deleted".into(),
+        Outcome::Restored { .. } => "Restored".into(),
+        Outcome::Uninstalled { .. } => "Uninstalled".into(),
+        Outcome::Skipped { .. } => "Not cleaned".into(),
     }
 }
 
@@ -690,53 +933,107 @@ pub fn shares(freed: u64, bytes: u64) -> Option<String> {
         .then(|| format!("By itself frees only {}, other folders share the rest", size_label(freed)))
 }
 
-/// A frame for a checkbox, which is nearly invisible on glass while it is empty.
-pub fn outlined(ink: Rgba) -> Div {
-    div()
-        .size(px(CHECK))
-        .flex_none()
-        .flex()
-        .items_center()
-        .justify_center()
-        .rounded(px(5.))
-        .border_1()
-        .border_color(Hsla::from(ink).opacity(0.65))
+/// Where an item is in a cleaning. Ended ones show what happened, unless nothing did.
+enum Step {
+    Waiting,
+    Now,
+    Ended(Option<Fate>),
 }
 
-/// The state of an entry and a note about it.
-fn describe(cleaning: &Screen, entry: &Entry, large: bool) -> (String, String) {
-    let blocked = match entry.method() {
-        Method::Blocked(why) => why.clone(),
-        _ => {
-            let mut notes = entry.warnings().to_vec();
-            notes.extend(shares(entry.freed(), entry.bytes()));
-            notes.join(". ")
-        }
+fn result_row(entry: &Entry, state: String, step: Step, fit: Fit) -> impl IntoElement {
+    let (name, detail) = data::names(entry.item());
+    let name = if detail.is_empty() { name } else { format!("{name}, {detail}") };
+    let (color, ring): (Option<Rgba>, _) = match step {
+        Step::Waiting => (None, mute().into()),
+        Step::Now => (None, rgb(INK).into()),
+        Step::Ended(fate) => (Some(rgb(hue(fate.unwrap_or(Fate::Stays)))), white(0.4)),
     };
-    let path = &entry.item().path;
-    let ended = |outcomes: &Outcomes| {
-        let outcome = outcomes.iter().find(|o| o.0 == *path).map(|o| &o.1)?;
-        Some(match outcome {
-            Outcome::Deleted { .. } => ("Deleted".into(), String::new()),
-            Outcome::Recycled { .. } => ("In the Recycle Bin".into(), String::new()),
-            Outcome::Partly { bytes, why } => {
-                (format!("{} deleted, the rest stays", size_label(*bytes)), why.clone())
-            }
-            Outcome::Restored { .. } => ("Restored".into(), String::new()),
-            Outcome::Uninstalled { .. } => ("Uninstalled".into(), String::new()),
-            Outcome::Skipped { why } => ("Not cleaned".into(), why.clone()),
-        })
-    };
-    match cleaning {
-        Screen::Done { outcomes, .. } => {
-            ended(outcomes).unwrap_or_else(|| ("Not cleaned".into(), String::new()))
-        }
-        Screen::Working { progress, .. } => ended(&progress.done()).unwrap_or_else(|| {
-            let now = progress.current().as_ref() == Some(path);
-            (if now { "Cleaning…" } else { "Waiting" }.into(), String::new())
-        }),
-        // `large` can change while the list stays, so it is read from the screen.
-        Screen::Ready { large, .. } => (plan(entry, *large), blocked),
-        Screen::Checking { .. } | Screen::Extra(_) => (plan(entry, large), blocked),
-    }
+    div()
+        .h(px(fit.pick(56., 48.)))
+        .flex()
+        .items_center()
+        .gap(px(14.))
+        .border_b_1()
+        .border_color(line())
+        .when(matches!(step, Step::Waiting), |d| d.opacity(0.62))
+        .child(stage(color, ring))
+        .child(div().flex_1().min_w_0().child(short(name).font_weight(MEDIUM)).child(small_path(entry.item())))
+        .child(
+            div()
+                .flex_none()
+                .flex()
+                .flex_col()
+                .items_end()
+                .child(size_label(entry.bytes()))
+                .child(
+                    div()
+                        .text_size(px(12.5))
+                        .line_height(px(17.))
+                        .text_color(rgb(if matches!(step, Step::Now) { INK } else { MUTE }))
+                        .child(state),
+                ),
+        )
+}
+
+fn small_path(item: &Item) -> Div {
+    short(item.path.display().to_string()).text_size(px(12.5)).line_height(px(17.)).text_color(mute())
+}
+
+fn titled(name: String, detail: String) -> Div {
+    div()
+        .flex()
+        .gap(px(6.))
+        .child(short(name).font_weight(MEDIUM))
+        .child(short(detail).flex_shrink_0().text_color(mute()))
+}
+
+fn panel_title(sign: Option<(&'static str, u32)>, title: &'static str, note: String, size: String) -> Div {
+    div()
+        .flex_none()
+        .min_h(px(71.))
+        .pl(px(if sign.is_some() { 16. } else { 22. }))
+        .pr(px(22.))
+        .flex()
+        .items_center()
+        .gap(px(14.))
+        .border_b_1()
+        .border_color(line())
+        .children(sign.map(|(sign, color)| badge(sign, color)))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .child(short(title).text_size(px(18.)).line_height(px(23.)).font_weight(MEDIUM))
+                .child(short(note).text_size(px(13.)).text_color(mute())),
+        )
+        .child(div().flex_none().text_size(px(18.)).child(size))
+}
+
+/// A panel for one thing that happens to items, with its own sign and color.
+fn outcome_panel(sign: &'static str, color: u32, title: &'static str, note: String, size: String) -> Div {
+    sheet(Face::Sheet, 28.).min_w_0().child(panel_title(Some((sign, color)), title, note, size))
+}
+
+/// A tick box that can also be pressed on its text.
+fn labeled_tick(
+    id: &'static str,
+    on: bool,
+    text: &str,
+    change: impl Fn(&mut Window, &mut App) + Clone + 'static,
+) -> Div {
+    let press = change.clone();
+    let text = text.to_string();
+    div()
+        .min_h(px(44.))
+        .flex()
+        .items_center()
+        .gap(px(12.))
+        .child(ui::tick(id, on, change))
+        .child(
+            div()
+                .id(SharedString::from(format!("{id} text")))
+                .cursor_pointer()
+                .on_click(move |_, window, cx| press(window, cx))
+                .child(text),
+        )
 }

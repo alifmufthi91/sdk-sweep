@@ -304,7 +304,12 @@ float quad_sdf(float2 pt, Bounds bounds, Corners corner_radii) {
 
 GradientColor prepare_gradient_color(uint tag, uint color_space, Hsla solid, LinearColorStop colors[2]) {
     GradientColor output;
-    if (tag == 0 || tag == 2) {
+    output.solid = output.color0 = output.color1 = float4(0., 0., 0., 0.);
+    if (tag >= 3) {
+        output.solid = hsla_to_rgba(solid);
+        output.color0 = hsla_to_rgba(colors[0].color);
+        output.color1 = hsla_to_rgba(colors[1].color);
+    } else if (tag == 0 || tag == 2) {
         output.solid = hsla_to_rgba(solid);
     } else if (tag == 1) {
         output.color0 = hsla_to_rgba(colors[0].color);
@@ -518,8 +523,46 @@ QuadVertexOutput quad_vertex(uint vertex_id: SV_VertexID, uint quad_id: SV_Insta
     return output;
 }
 
+// Light inside a rounded quad: `edge_light`, `bloom` and `inner_glow` in color.rs.
+float4 light_color(Quad quad, float2 position, float4 solid, float4 color0, float4 color1) {
+    float sdf = quad_sdf(position, quad.bounds, quad.corner_radii);
+    float inside = saturate(0.5 - sdf);
+    float amount = quad.background.gradient_angle_or_pattern_height;
+    if (quad.background.tag == 3) {
+        // Where the shape no longer covers itself after moving it by the width of a line.
+        float2 x = float2(amount, 0.);
+        float2 y = float2(0., amount);
+        float top = saturate(0.5 + quad_sdf(position - y, quad.bounds, quad.corner_radii));
+        float bottom = saturate(0.5 + quad_sdf(position + y, quad.bounds, quad.corner_radii));
+        float left = saturate(0.5 + quad_sdf(position - x, quad.bounds, quad.corner_radii));
+        float right = saturate(0.5 + quad_sdf(position + x, quad.bounds, quad.corner_radii));
+        float4 color = solid;
+        color.a = 1. - (1. - color0.a * top) * (1. - color1.a * bottom)
+            * (1. - solid.a * left) * (1. - solid.a * right);
+        color.a *= inside;
+        return color;
+    }
+    if (quad.background.tag == 4) {
+        float2 radii = quad.bounds.size
+            * float2(quad.background.colors[0].percentage, quad.background.colors[1].percentage);
+        float2 center = quad.bounds.origin + quad.bounds.size * float2(0.5, amount);
+        float t = length((position - center) / max(radii, 0.001));
+        solid.a *= saturate(1. - t) * inside;
+        return solid;
+    }
+    // A blur of CSS size b has a standard deviation of b / 2.
+    float depth = -sdf - quad.background.colors[0].percentage;
+    float2 fade = 0.5 - 0.5 * erf(float2(depth, 0.) * (sqrt(2.) / max(amount, 0.001)));
+    solid.a *= fade.x * inside;
+    return solid;
+}
+
 float4 quad_fragment(QuadFragmentInput input): SV_Target {
     Quad quad = quads[input.quad_id];
+    if (quad.background.tag >= 3) {
+        return light_color(quad, input.position.xy, input.background_solid,
+            input.background_color0, input.background_color1);
+    }
     float4 background_color = gradient_color(quad.background, input.position.xy, quad.bounds,
     input.background_solid, input.background_color0, input.background_color1);
 
