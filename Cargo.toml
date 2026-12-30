@@ -1,0 +1,37 @@
+[package]
+name = "sweep"
+version = "1.0.0"
+edition = "2024"
+
+[dependencies]
+glassloom = { version = "=0.2.0", features = ["windows-glass"] }
+log = "0.4"
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+sweep-clean = { path = "crates/clean" }
+sweep-scan = { path = "crates/scan" }
+windows-sys = { version = "0.101.0", features = ["Win32_UI_WindowsAndMessaging"] }
+
+[build-dependencies]
+winresource = { version = "0.1.34", default-features = false }
+
+# The published crate plus one function, see its README.
+[patch.crates-io]
+glassloom-gpui-desktop = { path = "vendor/glassloom-gpui-desktop" }
+
+[workspace]
+members = ["crates/clean", "crates/scan"]
+exclude = ["vendor"]
+
+[profile.dev]
+debug = 0
+opt-level = 1
+
+# Dependencies do the heavy drawing work, so keep them fast in dev builds.
+[profile.dev.package."*"]
+opt-level = 2
+
+[profile.release]
+lto = "thin"
+codegen-units = 4
+strip = true

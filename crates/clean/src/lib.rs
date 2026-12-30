@@ -1,0 +1,34 @@
+//! The only part of Sweep that removes anything.
+//!
+//! Every rule is enforced here, whatever the window does:
+//! - Only a [`Review`] can be cleaned, and only [`review`] can make one.
+//! - Protected, kept, installed and system folders are refused, and so are folders
+//!   that hold someone's own files or a virtual disk.
+//! - Each folder is checked again right before it is removed. If it changed since
+//!   the review, is another folder by now, or is in use, it is left alone.
+//! - Links are never followed.
+//! - The tool a cache belongs to cleans it, if that tool is installed.
+//! - Only caches that are recreated by themselves are deleted for good. Anything else
+//!   goes to the Recycle Bin, or stays if it doesn't fit and permanent deletion
+//!   wasn't allowed for it.
+//! - Installed software is only removed by its own uninstaller.
+//! - Every step is written to a log first. Without a log nothing is removed.
+
+mod bin;
+mod facts;
+mod history;
+mod keep;
+mod remove;
+mod review;
+mod status;
+mod tools;
+mod uninstall;
+mod win;
+
+pub use history::{History, Past, Run, history};
+pub use keep::Keeps;
+pub use remove::{Outcome, Outcomes, Progress, clean};
+pub use review::{Entry, Limits, Method, Review, refusal, review};
+pub use status::{Status, status};
+pub use uninstall::{Installed, Program, Uninstaller, uninstall, uninstallers};
+pub use win::local_time;

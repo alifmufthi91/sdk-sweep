@@ -1,0 +1,300 @@
+//! Visits every folder once, adding up sizes and testing the rules on the way.
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+
+use crate::rules::{Match, Rules};
+use crate::win;
+
+/// Live counters for a scan. Share it between the scan and whoever watches it.
+#[derive(Debug, Default)]
+pub struct Progress {
+    folders: AtomicU64,
+    files: AtomicU64,
+    unreadable: AtomicU64,
+    matches: AtomicU64,
+    cancelled: AtomicBool,
+}
+
+impl Progress {
+    pub fn folders(&self) -> u64 {
+        self.folders.load(Relaxed)
+    }
+    pub fn files(&self) -> u64 {
+        self.files.load(Relaxed)
+    }
+    /// Folders that couldn't be opened, usually because they need administrator rights.
+    pub fn unreadable(&self) -> u64 {
+        self.unreadable.load(Relaxed)
+    }
+    pub fn matches(&self) -> u64 {
+        self.matches.load(Relaxed)
+    }
+    pub fn cancel(&self) {
+        self.cancelled.store(true, Relaxed);
+    }
+    pub fn is_cancelled(&self) -> bool {
+        self.cancelled.load(Relaxed)
+    }
+}
+
+/// A visited folder. Its size includes everything below it once the walk ends.
+struct Folder {
+    parent: Option<Arc<Folder>>,
+    size: AtomicU64,
+}
+
+enum Size {
+    Folder(Arc<Folder>),
+    File(u64),
+}
+
+struct Found {
+    rule: usize,
+    path: PathBuf,
+    size: Size,
+}
+
+pub(crate) struct Hit {
+    pub rule: usize,
+    pub path: PathBuf,
+    pub bytes: u64,
+}
+
+type Job = (PathBuf, Arc<Folder>);
+
+/// Folders waiting for a thread, and how many are waiting or being visited.
+#[derive(Default)]
+struct Queue {
+    jobs: Vec<Job>,
+    open: usize,
+}
+
+struct Walk<'a> {
+    rules: &'a Rules,
+    skip: Vec<String>,
+    progress: &'a Progress,
+    queue: Mutex<Queue>,
+    changed: Condvar,
+    found: Mutex<Vec<Found>>,
+}
+
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn lower(path: &Path) -> String {
+    path.to_string_lossy().replace('/', "\\").trim_end_matches('\\').to_lowercase()
+}
+
+/// Whether `path` is `folder` or lies below it, ignoring case.
+pub fn is_within(path: &Path, folder: &Path) -> bool {
+    lower(path)
+        .strip_prefix(&lower(folder))
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with('\\'))
+}
+
+/// Makes roots absolute and drops any that lie inside another, so nothing counts twice.
+pub(crate) fn clean_roots(roots: &[PathBuf]) -> Vec<PathBuf> {
+    let mut roots: Vec<PathBuf> = roots
+        .iter()
+        .map(|r| std::path::absolute(r).unwrap_or_else(|_| r.clone()))
+        .collect();
+    roots.sort_by_key(|r| lower(r).len());
+    let mut kept: Vec<PathBuf> = Vec::new();
+    for root in roots {
+        if !kept.iter().any(|k| is_within(&root, k)) {
+            kept.push(root);
+        }
+    }
+    kept
+}
+
+pub(crate) fn walk(
+    rules: &Rules,
+    roots: &[PathBuf],
+    include_windows: bool,
+    progress: &Progress,
+) -> Option<Vec<Hit>> {
+    let mut skip = Vec::new();
+    for root in roots {
+        if let Some(drive) = root.ancestors().last() {
+            skip.push(lower(&drive.join("$Recycle.Bin")));
+            skip.push(lower(&drive.join("System Volume Information")));
+        }
+    }
+    if !include_windows && let Some(dir) = std::env::var_os("windir") {
+        skip.push(lower(Path::new(&dir)));
+    }
+    let jobs: Vec<Job> = roots
+        .iter()
+        .map(|r| (r.clone(), Arc::new(Folder { parent: None, size: AtomicU64::new(0) })))
+        .collect();
+    let walk = Walk {
+        rules,
+        skip,
+        progress,
+        queue: Mutex::new(Queue { open: jobs.len(), jobs }),
+        changed: Condvar::new(),
+        found: Mutex::default(),
+    };
+    let threads = std::thread::available_parallelism().map_or(4, |n| n.get().max(4));
+    std::thread::scope(|scope| {
+        for _ in 0..threads {
+            scope.spawn(|| walk.work());
+        }
+    });
+    if progress.is_cancelled() {
+        return None;
+    }
+    let found = walk.found.into_inner().unwrap_or_else(|e| e.into_inner());
+    Some(
+        found
+            .into_iter()
+            .map(|f| Hit {
+                rule: f.rule,
+                path: f.path,
+                bytes: match f.size {
+                    Size::Folder(folder) => folder.size.load(Relaxed),
+                    Size::File(bytes) => bytes,
+                },
+            })
+            .collect(),
+    )
+}
+
+/// Without this, a thread that panics would leave the others waiting forever.
+struct StopOnPanic<'a>(&'a Walk<'a>);
+
+impl Drop for StopOnPanic<'_> {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            self.0.progress.cancel();
+            let _queue = lock(&self.0.queue);
+            self.0.changed.notify_all();
+        }
+    }
+}
+
+impl Walk<'_> {
+    fn work(&self) {
+        let _guard = StopOnPanic(self);
+        let mut children = Vec::new();
+        loop {
+            let job = {
+                let mut queue = lock(&self.queue);
+                loop {
+                    if self.progress.is_cancelled() || queue.open == 0 {
+                        // Wake the threads still waiting, so they stop as well.
+                        self.changed.notify_all();
+                        return;
+                    }
+                    if let Some(job) = queue.jobs.pop() {
+                        break job;
+                    }
+                    queue = self.changed.wait(queue).unwrap_or_else(|e| e.into_inner());
+                }
+            };
+            self.visit(&job.0, &job.1, &mut children);
+            let mut queue = lock(&self.queue);
+            queue.open = queue.open + children.len() - 1;
+            let wake = children.len() > 1 || queue.open == 0;
+            queue.jobs.append(&mut children);
+            drop(queue);
+            if wake {
+                self.changed.notify_all();
+            }
+        }
+    }
+
+    fn visit(&self, path: &Path, folder: &Arc<Folder>, children: &mut Vec<Job>) {
+        let path_lower = lower(path);
+        if self.skip.contains(&path_lower) {
+            return;
+        }
+        let (mut size, mut files) = (0, 0);
+        let mut best: Option<usize> = None;
+        let readable = win::list(path, |entry| {
+            let name = entry.name.to_string_lossy().to_lowercase();
+            for &id in self.rules.by_entry.get(&name).into_iter().flatten() {
+                if best.is_none_or(|b| id < b) && self.contents_match(id, path) {
+                    best = Some(id);
+                }
+            }
+            if entry.is_link {
+                return;
+            }
+            if entry.is_dir {
+                let child = Folder { parent: Some(folder.clone()), size: AtomicU64::new(0) };
+                children.push((path.join(&entry.name), Arc::new(child)));
+                return;
+            }
+            files += 1;
+            size += entry.size;
+            if !entry.cloud_only && let Some(rule) = self.file_rule(&name) {
+                self.add(Found { rule, path: path.join(&entry.name), size: Size::File(entry.size) });
+            }
+        });
+        if !readable {
+            self.progress.unreadable.fetch_add(1, Relaxed);
+            return;
+        }
+        let rule = best.or_else(|| self.folder_rule(&path_lower));
+        if let Some(rule) = rule {
+            self.add(Found { rule, path: path.into(), size: Size::Folder(folder.clone()) });
+        }
+        self.progress.folders.fetch_add(1, Relaxed);
+        self.progress.files.fetch_add(files, Relaxed);
+        let mut up = Some(folder);
+        while let Some(f) = up {
+            f.size.fetch_add(size, Relaxed);
+            up = f.parent.as_ref();
+        }
+    }
+
+    fn add(&self, found: Found) {
+        self.progress.matches.fetch_add(1, Relaxed);
+        lock(&self.found).push(found);
+    }
+
+    fn contents_match(&self, id: usize, dir: &Path) -> bool {
+        let Match::Contents { all, any, none } = &self.rules.list[id].matches else {
+            return false;
+        };
+        let has = |p: &String| win::exists(&dir.join(p));
+        all.iter().all(has) && !none.iter().any(has) && (any.is_empty() || any.iter().any(has))
+    }
+
+    fn folder_rule(&self, path_lower: &str) -> Option<usize> {
+        let name = path_lower.rsplit('\\').next()?;
+        self.rules.by_folder.get(name)?.iter().copied().find(|id| {
+            matches!(&self.rules.list[*id].matches, Match::PathEnd(end)
+                if path_lower.strip_suffix(end.as_str()).is_some_and(|rest| rest.ends_with('\\')))
+        })
+    }
+
+    fn file_rule(&self, name: &str) -> Option<usize> {
+        self.rules.by_file.get(name).copied().or_else(|| {
+            self.rules.patterns.iter().copied().find(|id| {
+                matches!(&self.rules.list[*id].matches, Match::FilePattern(before, after)
+                    if name.len() >= before.len() + after.len()
+                        && name.starts_with(before.as_str())
+                        && name.ends_with(after.as_str()))
+            })
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn roots_inside_other_roots_are_dropped() {
+        let roots = [r"C:\Work\app", r"C:\work", r"C:\Workshop", r"C:\Work\"].map(PathBuf::from);
+        let kept = clean_roots(&roots);
+        assert_eq!(kept.len(), 2, "{kept:?}");
+        assert!(kept.contains(&PathBuf::from(r"C:\Workshop")));
+        assert_eq!(clean_roots(&[r"C:\Work".into(), r"C:\".into()]), [PathBuf::from(r"C:\")]);
+    }
+}
