@@ -676,3 +676,46 @@ fn an_sdk_is_kept_if_it_is_too_big_used_or_holds_more() {
     assert!(matches!(d.clean_with(r, true)[0].1, Outcome::Skipped { .. }));
     assert!(large.exists() && d.path("sdk/flutter/version").exists());
 }
+
+#[test]
+fn shared_files_are_counted_for_everything_chosen_together() {
+    let d = Dummy::new();
+    d.file("uv/cache/archive-v0/shared", 4 * MB).file("uv/cache/archive-v0/own", MB);
+    d.file("app/.venv/Lib/own", 2 * MB).file("app/.venv/pyvenv.cfg", 1);
+    fs::hard_link(d.path("uv/cache/archive-v0/shared"), d.path("app/.venv/Lib/shared")).unwrap();
+    let mb = |bytes: u64| bytes / MB as u64;
+    let mut r = d.review();
+    assert_eq!(r.entries().iter().map(|e| mb(e.freed())).sum::<u64>(), 3);
+    assert_eq!(mb(r.freed_by(|_| true)), 7);
+    // Leaving one out gives nothing of the shared files back.
+    let venv = d.path("app/.venv");
+    r.remove(&venv);
+    assert_eq!(mb(r.freed_by(|_| true)), 1);
+
+    // The environment first goes to the bin, which still holds its files. So deleting the
+    // cache then gives back only its own.
+    let done = d.clean(d.review());
+    let bytes = |o: &Outcome| match o {
+        Outcome::Deleted { bytes } | Outcome::Recycled { bytes, .. } => mb(*bytes),
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(done.iter().map(|o| bytes(&o.1)).sum::<u64>(), 3, "{done:?}");
+    for (_, outcome) in &done {
+        if let Outcome::Recycled { place, .. } = outcome {
+            empty_from_bin(place);
+        }
+    }
+}
+
+#[test]
+fn what_an_earlier_removal_released_counts_for_the_next() {
+    let d = Dummy::new();
+    // Two caches that are both deleted for good.
+    d.file("uv/cache/archive-v0/shared", 4 * MB).rust();
+    fs::hard_link(d.path("uv/cache/archive-v0/shared"), d.path("rust/target/debug/shared")).unwrap();
+    let r = d.review();
+    let expected = r.freed_by(|_| true);
+    let done = d.clean(r);
+    let given: u64 = done.iter().map(|o| match o.1 { Outcome::Deleted { bytes } => bytes, _ => 0 }).sum();
+    assert_eq!((given, given / MB as u64), (expected, 6), "{done:?}");
+}

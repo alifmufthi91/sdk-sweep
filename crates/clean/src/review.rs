@@ -1,10 +1,13 @@
 //! Looks at what is about to be cleaned and decides how. Changes nothing.
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::time::{Duration, SystemTime};
 
-use sweep_scan::{Item, Options, Progress as ScanProgress, Rules, is_within, scan};
+use sweep_scan::{
+    Item, Options, Progress as ScanProgress, Rules, Shared, is_within, may_share, scan,
+    shared_between, together,
+};
 
 use crate::copies::{copy_refusal, copy_warnings};
 use crate::facts::{self, Facts};
@@ -82,11 +85,19 @@ impl Entry {
 #[derive(Clone, Debug)]
 pub struct Review {
     pub(crate) entries: Vec<Entry>,
+    pub(crate) shared: Vec<Shared>,
 }
 
 impl Review {
     pub fn entries(&self) -> &[Entry] {
         &self.entries
+    }
+    /// What removing all of these entries together gives back, including files that they
+    /// share with each other.
+    pub fn freed_by(&self, chosen: impl Fn(&Entry) -> bool) -> u64 {
+        let entries: Vec<&Entry> = self.entries.iter().filter(|e| chosen(e)).collect();
+        let alone: u64 = entries.iter().map(|e| e.freed()).sum();
+        alone + together(&self.shared, |path| entries.iter().any(|e| e.item.path == path))
     }
     /// Leaves an item out.
     pub fn remove(&mut self, path: &Path) {
@@ -280,7 +291,13 @@ pub(crate) fn review_with(
         }
         entries.push(entry);
     }
-    Some(Review { entries })
+    let sharing = entries.iter().filter(|e| !e.blocked() && may_share(&e.item.name, &e.item.path));
+    let sharing: Vec<PathBuf> = sharing.map(|e| e.item.path.clone()).collect();
+    if cancel.load(Relaxed) {
+        return None;
+    }
+    let shared = shared_between(&sharing, &ScanProgress::default())?;
+    Some(Review { entries, shared })
 }
 
 #[cfg(test)]

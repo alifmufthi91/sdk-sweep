@@ -33,6 +33,11 @@ fn rank(item: &Item, worked: &Worked) -> Option<(u8, &'static str)> {
     }
 }
 
+/// What the picks give back together, including files they share.
+pub fn freed(report: &Report, picks: &[Pick]) -> u64 {
+    report.freed_by(|i| picks.iter().any(|p| p.path == i.path))
+}
+
 /// Enough items to free `goal` bytes, or all suitable ones if that isn't possible.
 pub fn suggest(report: &Report, worked: &Worked, limits: &Limits, goal: u64) -> Vec<Pick> {
     let mut all: Vec<(u8, Pick)> = report
@@ -46,18 +51,18 @@ pub fn suggest(report: &Report, worked: &Worked, limits: &Limits, goal: u64) -> 
         .collect();
     all.sort_by(|a, b| a.0.cmp(&b.0).then(b.1.freed.cmp(&a.1.freed)));
     let mut picks: Vec<Pick> = Vec::new();
-    let mut total = 0;
     for (_, pick) in all {
-        if total >= goal {
+        if freed(report, &picks) >= goal {
             break;
         }
-        total += pick.freed;
         picks.push(pick);
     }
     // The last ones may have made earlier small ones unnecessary. Those missed most go first.
     for i in (0..picks.len()).rev() {
-        if total - picks[i].freed >= goal {
-            total -= picks.remove(i).freed;
+        let mut fewer = picks.clone();
+        fewer.remove(i);
+        if freed(report, &fewer) >= goal {
+            picks = fewer;
         }
     }
     picks
@@ -99,16 +104,21 @@ mod tests {
             files: 0,
             unreadable: 0,
             took: Duration::ZERO,
+            shared: Vec::new(),
         }
     }
 
     fn pick(goal: u64, limits: &Limits) -> Vec<u64> {
+        pick_from(&report(), goal, limits)
+    }
+
+    fn pick_from(report: &Report, goal: u64, limits: &Limits) -> Vec<u64> {
         let old = SystemTime::now() - Duration::from_secs(400 * 86400);
         let worked = Worked::from([
             (r"C:\me\projects\old".into(), old),
             (r"C:\me\projects\new".into(), SystemTime::now()),
         ]);
-        suggest(&report(), &worked, limits, goal).iter().map(|p| p.freed).collect()
+        suggest(report, &worked, limits, goal).iter().map(|p| p.freed).collect()
     }
 
     #[test]
@@ -127,5 +137,13 @@ mod tests {
         assert_eq!(pick(10_000, &Limits::default()), [20, 40, 10, 60, 30]);
         let keeps = Keeps::new(vec![r"C:\me\projects\old".into()]);
         assert_eq!(pick(10_000, &Limits { keeps, ..Default::default() }), [40, 10, 60]);
+    }
+
+    #[test]
+    fn shared_files_help_to_reach_the_goal() {
+        let mut report = report();
+        let folders = vec![r"C:\me\projects\old\target".into(), r"C:\me\pip\cache".into()];
+        report.shared.push(sweep_scan::Shared { folders, bytes: 100 });
+        assert_eq!(pick_from(&report, 150, &Limits::default()), [20, 40]);
     }
 }

@@ -242,3 +242,39 @@ fn files_with_several_names_are_counted_once() {
     assert_eq!(item.bytes, 7 * MB as u64 + 2);
     assert_eq!(item.freed, 5 * MB as u64 + 2, "the shared file stays outside");
 }
+
+#[test]
+fn folders_that_share_files_free_more_together() {
+    let f = Fixture::new();
+    f.file("uv/cache/archive-v0/shared", 4 * MB)
+        .file("uv/cache/archive-v0/own", MB)
+        .file("a/.venv/own", 2 * MB)
+        .text("a/.venv/pyvenv.cfg", "x")
+        .file("b/.venv/own", 3 * MB)
+        .text("b/.venv/pyvenv.cfg", "x")
+        .file("elsewhere/kept", 2 * MB);
+    let link = |from: &str, to: &str| fs::hard_link(f.0.join(from), f.0.join(to)).unwrap();
+    link("uv/cache/archive-v0/shared", "a/.venv/shared");
+    // Also has a name that no item holds, so it is never given back.
+    link("elsewhere/kept", "a/.venv/kept");
+    link("elsewhere/kept", "b/.venv/kept");
+    let report = f.scan();
+    let of = |r: &Report, end: &str| r.items.iter().find(|i| i.path.ends_with(end)).unwrap().clone();
+    let (cache, a, b) = (r"uv\cache", r"a\.venv", r"b\.venv");
+    let mb = |bytes: u64| bytes / MB as u64;
+    assert_eq!((mb(of(&report, cache).freed), mb(of(&report, a).freed)), (1, 2));
+    let freed = |r: &Report, ends: &[&str]| {
+        mb(r.freed_by(|i| ends.iter().any(|end| i.path.ends_with(end))))
+    };
+    assert_eq!(freed(&report, &[cache]), 1);
+    assert_eq!(freed(&report, &[cache, a]), 7);
+    assert_eq!(freed(&report, &[cache, b]), 4);
+    assert_eq!(freed(&report, &[cache, a, b]), 10);
+
+    // Once the cache is gone, rescanning just that must correct the environment as well.
+    fs::remove_dir_all(f.0.join("uv")).unwrap();
+    let folders = [f.0.join(r"uv\cache")];
+    let after = rescan(&Rules::built_in(), &report, &folders, &Progress::default()).unwrap();
+    assert_eq!(mb(of(&after, a).freed), 6);
+    assert_eq!(after.freed_by(|_| true), f.scan().freed_by(|_| true));
+}

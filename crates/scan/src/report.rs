@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
-use crate::links;
+use crate::links::{Shared, together};
 use crate::rules::Rules;
 use crate::version;
 use crate::walk::{Hit, Progress};
@@ -93,6 +93,8 @@ pub struct Report {
     pub files: u64,
     pub unreadable: u64,
     pub took: Duration,
+    /// Files that several items have in common, see [`Report::freed_by`].
+    pub shared: Vec<Shared>,
 }
 
 impl Report {
@@ -101,6 +103,7 @@ impl Report {
         roots: Vec<PathBuf>,
         progress: &Progress,
         took: Duration,
+        shared: Vec<Shared>,
     ) -> Self {
         Self {
             items,
@@ -109,7 +112,16 @@ impl Report {
             files: progress.files(),
             unreadable: progress.unreadable(),
             took,
+            shared,
         }
+    }
+
+    /// What deleting all of these items together gives back. More than the sum of
+    /// `Item::freed` if they share files with each other.
+    pub fn freed_by(&self, chosen: impl Fn(&Item) -> bool) -> u64 {
+        let items: Vec<&Item> = self.items.iter().filter(|i| chosen(i)).collect();
+        let alone: u64 = items.iter().map(|i| i.freed).sum();
+        alone + together(&self.shared, |path| items.iter().any(|i| i.path == path))
     }
 
     /// Totals for each category that has items.
@@ -143,8 +155,7 @@ pub fn size_label(bytes: u64) -> String {
     }
 }
 
-/// `None` if cancelled.
-pub(crate) fn build(rules: &Rules, hits: Vec<Hit>, progress: &Progress) -> Option<Vec<Item>> {
+pub(crate) fn build(rules: &Rules, hits: Vec<Hit>) -> Vec<Item> {
     let by_path: HashMap<&Path, usize> =
         hits.iter().map(|h| (h.path.as_path(), h.rule)).collect();
     let mut items: Vec<Item> = hits
@@ -177,14 +188,8 @@ pub(crate) fn build(rules: &Rules, hits: Vec<Hit>, progress: &Progress) -> Optio
             })
         })
         .collect();
-    let sharing: Vec<usize> =
-        (0..items.len()).filter(|i| links::may_share(&items[*i].name, &items[*i].path)).collect();
-    let folders: Vec<PathBuf> = sharing.iter().map(|i| items[*i].path.clone()).collect();
-    for (i, space) in sharing.iter().zip(links::measure_all(&folders, progress)?) {
-        (items[*i].bytes, items[*i].freed) = (space.bytes, space.freed);
-    }
     sort(&mut items);
-    Some(items)
+    items
 }
 
 pub(crate) fn sort(items: &mut [Item]) {

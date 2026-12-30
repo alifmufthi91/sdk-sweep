@@ -9,7 +9,7 @@ use sweep_scan::Report;
 
 use crate::projects::Worked;
 
-const FORMAT: u32 = 2;
+const FORMAT: u32 = 3;
 
 #[derive(Serialize, Deserialize)]
 pub struct Saved {
@@ -70,6 +70,7 @@ mod tests {
             files: 2,
             unreadable: 1,
             took: std::time::Duration::from_millis(1500),
+            shared: Vec::new(),
         };
         let now = SystemTime::now();
         let worked = Worked::from([(r"C:\a".into(), now)]);

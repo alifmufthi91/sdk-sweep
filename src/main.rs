@@ -795,6 +795,9 @@ impl Sweep {
         out.push(big(size_label(item.bytes)));
         out.extend(change.map(small));
         out.extend(shares(item.freed, item.bytes).map(small));
+        if let Some(report) = &self.report {
+            out.extend(data::shared_with(report, item).into_iter().take(3).map(small));
+        }
         out.push(rule(ink));
         out.push(
             div()

@@ -79,9 +79,9 @@ pub fn clean(
         } else {
             match recheck(entry, limits, &rules, large_for_good) {
                 Err(why) => skipped(why),
-                Ok(how) => match log.start(&entry.item.path, &entry.item.name) {
+                Ok((how, gives)) => match log.start(&entry.item.path, &entry.item.name) {
                     Err(e) => skipped(format!("The log could not be written: {e}")),
-                    Ok(()) => carry_out(entry, how),
+                    Ok(()) => carry_out(entry, how, gives),
                 },
             }
         };
@@ -104,13 +104,14 @@ enum How<'a> {
     Recycle,
 }
 
-/// Everything the review checked, once more, right before the removal.
+/// Everything the review checked, once more, right before the removal. Also returns what the
+/// removal gives back, which is more if something that shared its files is gone by now.
 fn recheck<'a>(
     entry: &'a Entry,
     limits: &Limits,
     rules: &Rules,
     large_for_good: bool,
-) -> Result<How<'a>, String> {
+) -> Result<(How<'a>, u64), String> {
     let how = match &entry.method {
         Method::Blocked(why) => return Err(why.clone()),
         Method::Command(tool) => How::Command(tool),
@@ -146,14 +147,14 @@ fn recheck<'a>(
             return Err("It doesn't fit in the Recycle Bin any more.".into());
         }
     }
-    Ok(how)
+    Ok((how, now.freed))
 }
 
-fn carry_out(entry: &Entry, how: How) -> Outcome {
+fn carry_out(entry: &Entry, how: How, gives: u64) -> Outcome {
     let Some(seen) = &entry.seen else { return skipped("It was not checked.") };
     let (path, bytes) = (&entry.item.path, seen.facts.bytes);
     // Never claims more than what is really given back.
-    let freed = |gone: u64| gone.min(seen.freed);
+    let freed = |gone: u64| gone.min(gives);
     // Windows refuses to move a folder while a file in it is open. Moving it aside proves
     // that none is, and keeps programs from starting to use it. Running ones are checked then.
     let stage = match Stage::move_in(path, seen.id) {
@@ -162,7 +163,7 @@ fn carry_out(entry: &Entry, how: How) -> Outcome {
     };
     if matches!(how, How::Delete) {
         return match stage.delete() {
-            Ok(()) => Outcome::Deleted { bytes: seen.freed },
+            Ok(()) => Outcome::Deleted { bytes: gives },
             Err((left, why)) => Outcome::Partly { bytes: freed(bytes.saturating_sub(left)), why },
         };
     }
@@ -171,7 +172,7 @@ fn carry_out(entry: &Entry, how: How) -> Outcome {
     }
     match how {
         How::Recycle => match bin::recycle(path) {
-            Ok(place) => Outcome::Recycled { bytes: seen.freed, place },
+            Ok(place) => Outcome::Recycled { bytes: gives, place },
             Err(why) if size(path) == bytes => skipped(why),
             Err(why) => Outcome::Partly { bytes: bytes.saturating_sub(size(path)), why },
         },

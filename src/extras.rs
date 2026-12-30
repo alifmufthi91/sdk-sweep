@@ -15,7 +15,7 @@ use crate::cleaning::{Screen, items};
 use crate::data;
 use crate::glass::Glass;
 use crate::projects::idle;
-use crate::suggest::{Pick, suggest};
+use crate::suggest::{Pick, freed, suggest};
 use crate::{MARGIN, SMALL, Sweep, TEXT, big, heading, map, rule, small, store};
 
 const GOALS: [u64; 4] = [5, 10, 20, 50];
@@ -295,7 +295,7 @@ impl Sweep {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> Parts {
-        let total: u64 = picks.iter().map(|p| p.freed).sum();
+        let total = self.report.as_ref().map_or(0, |r| freed(r, picks));
         let view = cx.weak_entity();
         let picker = glass.picker("goal", "Space to free", GOALS_TEXT, goal, {
             let view = view.clone();

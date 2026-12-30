@@ -75,9 +75,9 @@ pub fn items(count: usize) -> String {
     format!("{count} {}", if count == 1 { "item" } else { "items" })
 }
 
-fn sum<'a>(review: &'a Review, keep: impl Fn(&Entry) -> bool + 'a) -> (usize, u64) {
-    let chosen = review.entries().iter().filter(|e| keep(e));
-    chosen.fold((0, 0), |(n, bytes), e| (n + 1, bytes + e.freed()))
+fn sum(review: &Review, keep: impl Fn(&Entry) -> bool) -> (usize, u64) {
+    let count = review.entries().iter().filter(|e| keep(e)).count();
+    (count, review.freed_by(keep))
 }
 
 impl Sweep {
@@ -276,7 +276,8 @@ impl Sweep {
         if chosen.is_empty() {
             return None;
         }
-        let bytes = chosen.iter().map(|i| i.freed).sum();
+        let report = self.report.as_ref();
+        let bytes = report.map_or(0, |r| r.freed_by(|i| self.chosen.contains(&i.path)));
         let view = cx.weak_entity();
         let review = {
             let view = view.clone();
@@ -288,7 +289,7 @@ impl Sweep {
                 cx.notify();
             });
         };
-        let text = format!("{} chosen, {}", items(chosen.len()), size_label(bytes));
+        let text = format!("{} chosen, frees {}", items(chosen.len()), size_label(bytes));
         Some(
             div().flex().flex_col().gap(px(6.)).child(heading(text)).child(
                 div()
@@ -356,7 +357,10 @@ impl Sweep {
             }
             Screen::Ready { review, large } => {
                 let of = |f| sum(review, move |e| fate(e, *large) == f);
-                let (good, bin, stay) = (of(Fate::ForGood), of(Fate::Bin), of(Fate::Stays));
+                let (good, mut bin, stay) = (of(Fate::ForGood), of(Fate::Bin), of(Fate::Stays));
+                // Files shared between both only come back once the bin is emptied as well.
+                let all = sum(review, |e| fate(e, *large) != Fate::Stays);
+                bin.1 = all.1 - good.1;
                 content.push(big("Review before cleaning".into()));
                 let mut lines = Vec::new();
                 if good.0 > 0 {
@@ -449,6 +453,19 @@ impl Sweep {
                         Outcome::Skipped { .. } => left += 1,
                         Outcome::Restored { .. } => {}
                     }
+                }
+                // What the removed folders shared with each other counts once the bin is emptied.
+                let ended = |wanted: fn(&Outcome) -> bool| {
+                    review.freed_by(|e| {
+                        outcomes.iter().any(|(path, o)| *path == e.item().path && wanted(o))
+                    })
+                };
+                if binned > 0 {
+                    let deleted = ended(|o| matches!(o, Outcome::Deleted { .. }));
+                    let both = ended(|o| {
+                        matches!(o, Outcome::Deleted { .. } | Outcome::Recycled { .. })
+                    });
+                    binned = binned.max(both - deleted);
                 }
                 if freed == 0 && binned > 0 {
                     content.push(big(format!("{} moved to the Recycle Bin", size_label(binned))));
@@ -590,7 +607,7 @@ impl Sweep {
 /// A note for folders whose files partly exist elsewhere as well.
 pub fn shares(freed: u64, bytes: u64) -> Option<String> {
     (freed + 1024 * 1024 < bytes)
-        .then(|| format!("Frees only {}, other folders share the rest", size_label(freed)))
+        .then(|| format!("By itself frees only {}, other folders share the rest", size_label(freed)))
 }
 
 /// A frame for a checkbox, which is nearly invisible on glass while it is empty.

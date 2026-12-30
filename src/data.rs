@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use sweep_clean::{Keeps, Status};
-use sweep_scan::{Category, Item, Report, is_within};
+use sweep_scan::{Category, Item, Report, is_within, size_label};
 
 use crate::projects::{Worked, idle};
 
@@ -276,6 +276,20 @@ pub fn groups(
     groups
 }
 
+/// Which items hold the same files as this one, and how much that is.
+pub fn shared_with(report: &Report, item: &Item) -> Vec<String> {
+    let with = report.shared.iter().filter(|s| s.folders.contains(&item.path));
+    with.filter(|s| s.bytes >= 1024 * 1024)
+        .map(|s| {
+            let others = report.items.iter().filter(|i| i.path != item.path);
+            let others: Vec<String> =
+                others.filter(|i| s.folders.contains(&i.path)).map(|i| names(i).0).collect();
+            let size = size_label(s.bytes);
+            format!("Shares {size} with {}. Remove all of them to free it.", others.join(" and "))
+        })
+        .collect()
+}
+
 /// Items listed inside this one, whose sizes it already includes.
 pub fn contents<'a>(report: &'a Report, item: &'a Item) -> impl Iterator<Item = &'a Item> {
     report
@@ -364,6 +378,7 @@ mod tests {
             files: 0,
             unreadable: 0,
             took: Duration::ZERO,
+            shared: Vec::new(),
         }
     }
 
@@ -462,5 +477,15 @@ mod tests {
         assert_eq!(names(&app).0, "Editor");
         let named = item("Python virtual env", Category::ProjectDependencies, 1, r"C:\code\shop\tools");
         assert_eq!(names(&named).0, "shop / tools");
+    }
+
+    #[test]
+    fn items_say_what_they_share_files_with() {
+        let mut r = sample();
+        let folders = vec![r.items[0].path.clone(), r.items[4].path.clone()];
+        r.shared.push(sweep_scan::Shared { folders, bytes: 5 << 20 });
+        let text = shared_with(&r, &r.items[0]);
+        assert_eq!(text, ["Shares 5 MB with pip cache. Remove all of them to free it."]);
+        assert!(shared_with(&r, &r.items[1]).is_empty());
     }
 }
