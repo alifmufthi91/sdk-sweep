@@ -407,7 +407,7 @@ pub fn uninstall(
                         .into(),
                 ),
                 (Ok(()), None) => {
-                    skipped("The uninstaller closed, but the folder is still there.".into())
+                    skipped(nothing_happened(chosen))
                 }
             }
         }
@@ -416,12 +416,33 @@ pub fn uninstall(
     Ok(outcome)
 }
 
+fn is_nvm(program: &Path) -> bool {
+    program.file_stem().is_some_and(|n| n.eq_ignore_ascii_case("nvm"))
+}
+
+/// What to say if an uninstaller ended normally but removed nothing.
+fn nothing_happened(chosen: &Uninstaller) -> String {
+    let name = chosen.program.file_stem().unwrap_or_default().to_string_lossy();
+    match chosen.how {
+        How::Silent => format!(
+            "{name} ended, but the folder is still there. You can try it yourself in a terminal: {name} {}",
+            chosen.args
+        ),
+        _ => "The uninstaller closed, but the folder is still there.".into(),
+    }
+}
+
 fn run_silent(chosen: &Uninstaller) -> Result<(), String> {
     use std::os::windows::process::CommandExt;
     const NO_WINDOW: u32 = 0x0800_0000;
+    // nvm refuses to run, with a message of its own, if something reads what it prints. It
+    // takes the null device for a terminal. What it prints is lost, but it hardly says why
+    // anything failed anyway.
+    let unread = is_nvm(&chosen.program);
     // The arguments were checked to be plain words.
     let out = Command::new(&chosen.program)
         .args(chosen.args.split(' '))
+        .stdout(if unread { std::process::Stdio::null() } else { std::process::Stdio::piped() })
         .stdin(std::process::Stdio::null())
         .current_dir(std::env::temp_dir())
         .creation_flags(NO_WINDOW)
@@ -572,6 +593,23 @@ mod tests {
         let mut list = item("Chocolatey packages", "", &base.join("lib").display().to_string());
         list.category = Category::PackageCache;
         list
+    }
+
+    #[test]
+    fn a_tool_that_did_nothing_leaves_a_command_to_try() {
+        let mut chosen = Uninstaller {
+            name: "Node.js 16.20.2".into(),
+            warnings: Vec::new(),
+            also: None,
+            program: r"C:\nvm\nvm.exe".into(),
+            args: "uninstall 16.20.2".into(),
+            how: How::Silent,
+            package: None,
+        };
+        assert!(nothing_happened(&chosen).ends_with("in a terminal: nvm uninstall 16.20.2"));
+        assert!(is_nvm(&chosen.program) && !is_nvm(Path::new(r"C:\x\rustup.exe")));
+        chosen.how = How::Window;
+        assert!(!nothing_happened(&chosen).contains("terminal"));
     }
 
     #[test]
