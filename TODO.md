@@ -4,8 +4,9 @@ Most important first.
 
 ## Next
 
-1. [ ] Speed up scans by checking only what changed
-2. [ ] Check apps installed by winget
+1. [ ] Delete the demo folder `C:\Demo` (made-up test data): `Remove-Item -Recurse -Force C:\Demo`
+2. [ ] Speed up scans by checking only what changed
+3. [ ] Check apps installed by winget
 
 ## Done
 
