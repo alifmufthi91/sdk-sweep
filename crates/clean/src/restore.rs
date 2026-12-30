@@ -24,7 +24,7 @@ fn origin(note: &Path) -> Option<PathBuf> {
         2 => 28,
         _ => return None,
     };
-    let text = data.get(start..)?.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]]));
+    let text = data.get(start..)?.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes(*c));
     let text: Vec<u16> = text.take_while(|c| *c != 0).collect();
     Some(String::from_utf16(&text).ok()?.into())
 }
