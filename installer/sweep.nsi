@@ -5,12 +5,16 @@ ManifestDPIAware true
 !include MUI2.nsh
 !include FileFunc.nsh
 
-!define KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\Sweep"
+; Another name lets a test install live next to the real one without touching it.
+!ifndef NAME
+  !define NAME "Sweep"
+!endif
+!define KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\${NAME}"
 
-Name "Sweep"
+Name "${NAME}"
 OutFile "${OUTPUT}"
 RequestExecutionLevel user
-InstallDir "$LOCALAPPDATA\Programs\Sweep"
+InstallDir "$LOCALAPPDATA\Programs\${NAME}"
 InstallDirRegKey HKCU "${KEY}" "InstallLocation"
 SetCompressor /SOLID lzma
 BrandingText "Sweep ${VERSION}"
@@ -56,8 +60,8 @@ Section "Sweep" MAIN
   SetOutPath "$INSTDIR"
   File "/oname=sweep.exe" "${SOURCE}"
   WriteUninstaller "$INSTDIR\uninstall.exe"
-  CreateShortcut "$SMPROGRAMS\Sweep.lnk" "$INSTDIR\sweep.exe"
-  WriteRegStr HKCU "${KEY}" "DisplayName" "Sweep"
+  CreateShortcut "$SMPROGRAMS\${NAME}.lnk" "$INSTDIR\sweep.exe"
+  WriteRegStr HKCU "${KEY}" "DisplayName" "${NAME}"
   WriteRegStr HKCU "${KEY}" "DisplayVersion" "${VERSION}"
   WriteRegStr HKCU "${KEY}" "DisplayIcon" "$INSTDIR\sweep.exe"
   WriteRegStr HKCU "${KEY}" "InstallLocation" "$INSTDIR"
@@ -71,7 +75,7 @@ Section "Sweep" MAIN
 SectionEnd
 
 Section /o "Desktop shortcut"
-  CreateShortcut "$DESKTOP\Sweep.lnk" "$INSTDIR\sweep.exe"
+  CreateShortcut "$DESKTOP\${NAME}.lnk" "$INSTDIR\sweep.exe"
 SectionEnd
 
 Section "un.Sweep" UNMAIN
@@ -81,16 +85,16 @@ Section "un.Sweep" UNMAIN
   Delete "$INSTDIR\sweep.exe"
   Delete "$INSTDIR\uninstall.exe"
   RMDir "$INSTDIR"
-  Delete "$SMPROGRAMS\Sweep.lnk"
-  Delete "$DESKTOP\Sweep.lnk"
+  Delete "$SMPROGRAMS\${NAME}.lnk"
+  Delete "$DESKTOP\${NAME}.lnk"
   DeleteRegKey HKCU "${KEY}"
 SectionEnd
 
 Section /o "un.Settings, Keep list and history" UNDATA
-  Delete "$LOCALAPPDATA\Sweep\settings.json"
-  Delete "$LOCALAPPDATA\Sweep\keep.json"
-  Delete "$LOCALAPPDATA\Sweep\history.jsonl"
-  Delete "$LOCALAPPDATA\Sweep\last-scan.json"
-  Delete "$LOCALAPPDATA\Sweep\*.new"
-  RMDir "$LOCALAPPDATA\Sweep"
+  Delete "$LOCALAPPDATA\${NAME}\settings.json"
+  Delete "$LOCALAPPDATA\${NAME}\keep.json"
+  Delete "$LOCALAPPDATA\${NAME}\history.jsonl"
+  Delete "$LOCALAPPDATA\${NAME}\last-scan.json"
+  Delete "$LOCALAPPDATA\${NAME}\*.new"
+  RMDir "$LOCALAPPDATA\${NAME}"
 SectionEnd

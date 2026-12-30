@@ -13,6 +13,7 @@ treemap and cleans what you choose.
 | Release version and installer, in `dist` | `powershell -File installer\build.ps1` |
 | See how real folders would be cleaned, without cleaning | `cargo run -p sweep-clean --example plan` |
 | See which cleaned items could be restored | `cargo run -p sweep-clean --example restorable` |
+| Put a cleaned folder back | `cargo run -p sweep-clean --example restore -- C:\some\folder` |
 | See which uninstallers belong to installed SDKs | `cargo run -p sweep-clean --example uninstallers` |
 
 The installer needs NSIS, either in PATH or the copy electron-builder keeps.

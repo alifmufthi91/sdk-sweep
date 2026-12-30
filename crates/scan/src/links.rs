@@ -120,11 +120,14 @@ fn look_at_all(
     results.into_inner().unwrap_or_else(|e| e.into_inner()).into_iter().collect()
 }
 
+/// How many names of a file were seen, the file, and the positions of the folders they are in.
+type Known<'a> = (u32, &'a Outside, Vec<usize>);
+
 /// Adds up the files whose every name is in one of the folders. None may lie in another.
 fn find_shared(looks: &[(&Path, &Vec<Outside>)]) -> Vec<Shared> {
     // Numbers of files are only unique on one drive.
     let drive = |p: &Path| p.ancestors().last().map(|d| d.to_string_lossy().to_lowercase());
-    let mut files: HashMap<(Option<String>, u64), (u32, &Outside, Vec<usize>)> = HashMap::new();
+    let mut files: HashMap<(Option<String>, u64), Known> = HashMap::new();
     for (at, (folder, outside)) in looks.iter().enumerate() {
         let drive = drive(folder);
         for file in *outside {
