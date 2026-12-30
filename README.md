@@ -1,12 +1,111 @@
 # SDK Sweep
 
-It was called Sweep until version 2.1. Folders, the program file and the registry keep that name,
+A free Windows tool that finds the SDKs, package caches and project dependencies your development
+tools leave behind, shows how much space they take, and cleans what you choose.
+
+![SDK Sweep showing developer files by category, with sizes](screenshot.png)
+
+Nothing is chosen for you at the start, and nothing is removed before you have seen it on the
+Review page.
+
+## What it finds
+
+| Kind | Examples |
+|---|---|
+| Package caches | npm, Yarn, pnpm, Bun, pip, uv, Conda, NuGet, Gradle, Maven, Cargo, Go, Composer, Playwright, Hugging Face and Ollama models |
+| Project dependencies | `node_modules`, Python virtual envs, Conda environments, Rust `target`, PHP `vendor` |
+| SDKs and runtimes | Flutter, Android, Java, .NET, Go, Rust, Node.js, Python, PHP, Ruby, CUDA, Unity, Unreal Engine |
+| Dev tools and databases | CMake, Gradle, Maven, Terraform, Docker Desktop, MySQL, PostgreSQL, MongoDB |
+| Containers and VMs | WSL and Docker disk images, Android emulators |
+
+The full list is in [signatures.json](crates/scan/signatures.json).
+
+## Install
+
+1. Run `SDK-Sweep-Setup-<version>.exe`. It installs for your user only and needs no administrator
+   rights. The installer isn't signed, so Windows may warn you about it.
+2. Open **SDK Sweep** from the Start menu.
+
+To update, close SDK Sweep and run the newer installer. Your settings, Keep list and history stay.
+To uninstall, use **Installed apps** in the Windows settings.
+
+It is made for 64-bit Windows and tested on Windows 11.
+
+## How to use it
+
+### 1. Scan
+
+Press **Scan this PC**. Scanning only reads. Later, SDK Sweep shows the last result when it opens and
+scans again if that is older than a day. **Rescan all** does it at any time.
+
+### 2. Look around
+
+Switch between **Category**, **Drive**, **Project** and **Cleanup**, and click a part of the tube or a
+line in the list to see what is in it. Search finds names and paths. Every item has one of these labels:
+
+| Label | Meaning |
+|---|---|
+| Safe to clean | Your tools download or build it again when they need it |
+| Review first | Look at it before you choose it, such as `node_modules` or downloaded models |
+| Uninstall instead | Installed software, which is better removed with its own uninstaller |
+| Protected | SDK Sweep doesn't remove it |
+| Kept | You marked it as Keep |
+
+### 3. Choose
+
+Tick single items, or press **Choose … safe to clean** for all safe ones in a group. If you only need
+space, press **Free up space…** and pick a goal. It suggests what you will miss least.
+
+### 4. Review and clean
+
+Press **Review…** to see exactly what will happen:
+
+- **Deleted for good** frees the space right away and can't be undone.
+- **To the Recycle Bin** can be restored, but the space is free only after you empty the bin.
+
+**Leave out** takes an item off the list. Nothing is removed until you press **Clean**.
+
+### More
+
+- **Restore something:** open **History** in the title bar, pick the cleaning and press **Restore**.
+  This works for items in the Recycle Bin until you empty it.
+- **Remove an SDK:** open it and press **Uninstall…**. SDK Sweep starts its own uninstaller. If it has
+  none, the folder can go to the Recycle Bin.
+- **Delete a whole project:** pick it under **Project** and press **Delete whole project…**. It goes to the
+  Recycle Bin. If it holds work that exists nowhere else, such as changes that aren't committed, you
+  have to agree to losing that first.
+- **Never clean something:** open it and press **Keep**. The full list is under **Settings**, **Keep list**.
+
+### Settings
+
+| Section | What you decide |
+|---|---|
+| Scanning | Which drives to scan, folders to skip, when to scan |
+| Projects | Where your projects are, and after how long one counts as idle |
+| View | Which view opens first, and whether small items are hidden |
+| Cleaning | Whether safe caches are deleted or go to the Recycle Bin, and what may be suggested |
+
+The keyboard works too: `Tab` moves, `Enter` presses, `Ctrl+F` searches, `F5` rescans and `Esc` goes back.
+
+## How it stays safe
+
+- Only caches and build output that come back by themselves are deleted for good. Everything else goes to
+  the Recycle Bin, unless it doesn't fit and you allow deleting it.
+- Every folder is checked again right before it is removed. If it changed or is in use, it stays.
+- Folders of Windows and installed programs, your personal folders, and Docker and WSL data are never cleaned.
+- Everything it removes is written to a log first, which is what History shows.
+
+## Files it keeps
+
+In `%LOCALAPPDATA%\Sweep`: `settings.json`, `keep.json`, `history.jsonl` (the log of everything removed),
+`last-scan.json`, and `licenses.txt` once you opened the licenses. All of it stays on your PC.
+
+The app was called Sweep until version 2.1. Folders, the program file and the registry keep that name,
 so that updates find what older versions stored.
 
-Finds SDKs, package caches and project dependencies on this PC, shows how
-much space they take and cleans what you choose.
+## Development
 
-## Run and build
+### Run and build
 
 | What | Command |
 |---|---|
@@ -22,7 +121,7 @@ much space they take and cleans what you choose.
 
 The installer needs NSIS, either in PATH or the copy electron-builder keeps.
 
-## Parts
+### Parts
 
 - `crates/scan` finds things. It only reads. What it looks for is in `signatures.json`.
 - `crates/clean` is the only part that removes anything. All safety rules are enforced
@@ -34,13 +133,16 @@ The installer needs NSIS, either in PATH or the copy electron-builder keeps.
 - `assets/make_icon.py` draws the icon. `assets/make_licenses.py` collects the licenses that
   About shows; run it after changing dependencies. `assets/fonts` holds Geist with its license.
 
-## Design
+### Design
 
 The design is in Claude Design: https://claude.ai/artifact/2E75QJgz3k275VzzwrEVoY. There are
-no settings for the look. Sweep follows "Transparency effects" and "Animation effects" in
+no settings for the look. SDK Sweep follows "Transparency effects" and "Animation effects" in
 Windows. In development builds, `SWEEP_SOLID=1` shows it without transparency.
 
-## Files it keeps
+`SWEEP_DATA` names another folder for the files above, which helps to try things without touching your
+own settings and history.
 
-In `%LOCALAPPDATA%\Sweep` (or the folder in `SWEEP_DATA`): `last-scan.json`,
-`settings.json`, `keep.json` and `history.jsonl`, the log of everything removed.
+## Contact
+
+Made by Kienz, alif.mufthi@gmail.com. The licenses of the software and fonts it is built with are in
+[licenses.txt](assets/licenses.txt).
