@@ -1,6 +1,6 @@
 # SDK Sweep
 
-A free Windows tool that finds the SDKs, package caches and project dependencies your development
+A free desktop tool that finds the SDKs, package caches and project dependencies your development
 tools leave behind, shows how much space they take, and cleans what you choose.
 
 ![All developer files by category, with the package caches open](docs/screenshots/browse.png)
@@ -22,14 +22,15 @@ The full list is in [signatures.json](crates/scan/signatures.json).
 
 ## Install
 
+### Windows
+
 1. Run `SDK-Sweep-Setup-<version>.exe`. It installs for your user only and needs no administrator
-   rights. The installer isn't signed, so Windows may warn you about it.
+   rights. The installer isn't signed, so you may see a warning about it.
 2. Open **SDK Sweep** from the Start menu.
 
 To update, close SDK Sweep and run the newer installer. Your settings, Keep list and history stay.
-To uninstall, use **Installed apps** in the Windows settings.
-
-It is made for 64-bit Windows and tested on Windows 11.
+To uninstall, use **Installed apps** in the system settings. It is made for 64-bit PCs and tested on
+Windows 11.
 
 ## How to use it
 
@@ -98,7 +99,7 @@ The keyboard works too: `Tab` moves, `Enter` presses, `Ctrl+F` searches, `F5` re
 - Only caches and build output that come back by themselves are deleted for good. Everything else goes to
   the Recycle Bin, unless it doesn't fit and you allow deleting it.
 - Every folder is checked again right before it is removed. If it changed or is in use, it stays.
-- Folders of Windows and installed programs, your personal folders, and Docker and WSL data are never cleaned.
+- System folders, folders of installed programs, your personal folders, and Docker and WSL data are never cleaned.
 - Everything it removes is written to a log first, which is what History shows.
 
 ## Files it keeps
@@ -142,8 +143,8 @@ The installer needs NSIS, either in PATH or the copy electron-builder keeps.
 ### Design
 
 The design is in Claude Design: https://claude.ai/artifact/2E75QJgz3k275VzzwrEVoY. There are
-no settings for the look. SDK Sweep follows "Transparency effects" and "Animation effects" in
-Windows. In development builds, `SWEEP_SOLID=1` shows it without transparency.
+no settings for the look. SDK Sweep follows the transparency and animation settings of
+the system. In development builds, `SWEEP_SOLID=1` shows it without transparency.
 
 `SWEEP_DATA` names another folder for the files above, which helps to try things without touching your
 own settings and history.
