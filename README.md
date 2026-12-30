@@ -28,7 +28,8 @@ The full list is in [signatures.json](crates/scan/signatures.json).
 
 ### Windows
 
-1. Run `SDK-Sweep-Setup-<version>.exe`. It installs for your user only and needs no administrator
+1. Download `SDK-Sweep-Setup-<version>.exe` from the
+   [latest release](https://github.com/alifmufthi91/sdk-sweep/releases/latest) and run it. It installs for your user only and needs no administrator
    rights. The installer isn't signed, so you may see a warning about it.
 2. Open **SDK Sweep** from the Start menu.
 
