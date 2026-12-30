@@ -250,14 +250,23 @@ pub fn pythons() -> Vec<PathBuf> {
     found
 }
 
+/// Whether new files can be put into a folder without administrator rights.
+pub fn can_write(folder: &Path) -> bool {
+    const ADD_FILE: u32 = 2;
+    let mut ask = OpenOptions::new();
+    ask.access_mode(ADD_FILE).custom_flags(FILE_FLAG_BACKUP_SEMANTICS.0).open(folder).is_ok()
+}
+
 /// Starts a program with its own window and waits until it closes. Windows asks for
-/// administrator rights if the program needs them.
-pub fn start_and_wait(program: &Path, args: &str) -> windows::core::Result<()> {
+/// administrator rights if the program needs them, or if `admin` is set.
+pub fn start_and_wait(program: &Path, args: &str, admin: bool) -> windows::core::Result<()> {
+    let verb = wide("runas");
     let (file, args) = (wide(program), wide(args));
     let folder = wide(program.parent().unwrap_or(Path::new("")));
     let mut info = SHELLEXECUTEINFOW {
         cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
         fMask: SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC,
+        lpVerb: if admin { PCWSTR(verb.as_ptr()) } else { PCWSTR::null() },
         lpFile: PCWSTR(file.as_ptr()),
         lpParameters: PCWSTR(args.as_ptr()),
         lpDirectory: PCWSTR(folder.as_ptr()),

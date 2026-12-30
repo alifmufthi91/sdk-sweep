@@ -1,0 +1,12 @@
+// Stands in for choco.exe in tests: removes the named packages next to itself.
+fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    assert_eq!((args[0].as_str(), args[args.len() - 1].as_str()), ("uninstall", "-y"));
+    let base = std::env::current_exe().unwrap().parent().unwrap().to_path_buf();
+    for id in &args[1..args.len() - 1] {
+        // Like the real one, it can fail without an exit code Sweep could rely on.
+        if !base.join("refuse").exists() {
+            std::fs::remove_dir_all(base.join("lib").join(id)).unwrap();
+        }
+    }
+}

@@ -54,7 +54,7 @@ impl Glass {
     /// The main action of a panel, in the accent color.
     pub fn action(
         self,
-        id: &'static str,
+        id: impl Into<ElementId>,
         label: impl Into<SharedString>,
         width: f32,
         press: impl Fn(&mut Window, &mut App) + 'static,

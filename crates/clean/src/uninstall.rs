@@ -5,12 +5,16 @@ use std::process::Command;
 
 use sweep_scan::{Item, is_within};
 
+use crate::chocolatey::{Chocolatey, Package};
 use crate::history::Log;
 use crate::remove::Outcome;
+use crate::keep::Keeps;
 use crate::review::{Limits, out_of_bounds};
 use crate::status::{Status, status};
 use crate::tools;
 use crate::win;
+
+const BUILD_TOOLS: &str = "Rust, Python packages and other tools may need it to build programs.";
 
 /// An entry of "Installed apps" in Windows.
 #[derive(Clone, Debug, Default)]
@@ -30,6 +34,9 @@ pub struct Installed {
     /// The Node.js version nvm has switched on.
     pub node: Option<PathBuf>,
     pub default_toolchain: Option<String>,
+    pub chocolatey: Option<Chocolatey>,
+    /// Chocolatey packages behind something the user marked as Keep.
+    kept: Vec<String>,
 }
 
 impl Installed {
@@ -48,7 +55,55 @@ impl Installed {
             nvm: folder("NVM_HOME"),
             node: folder("NVM_SYMLINK").and_then(|link| std::fs::read_link(link).ok()),
             default_toolchain,
+            chocolatey: folder("ChocolateyInstall").and_then(|f| Chocolatey::read(&f)),
+            kept: Vec::new(),
         }
+    }
+
+    /// Makes sure that packages aren't removed if that would remove something kept.
+    /// Their folders are elsewhere, so the packages alone don't show it.
+    pub fn protect(mut self, items: &[Item], keeps: &Keeps) -> Self {
+        let kept = items.iter().filter(|i| keeps.protects(&i.path));
+        self.kept = kept.filter_map(|i| self.package_behind(i)).map(|p| p.id.clone()).collect();
+        self
+    }
+
+    /// The Chocolatey package that installed an item.
+    pub fn package_behind(&self, item: &Item) -> Option<&Package> {
+        let choco = self.chocolatey.as_ref()?;
+        let mut programs = self.programs.iter().filter(|p| belongs(p, item, self));
+        programs.find_map(|p| choco.package_of(&p.name))
+    }
+
+    fn removal(&self, package: &Package) -> Option<Vec<String>> {
+        let ids = self.chocolatey.as_ref()?.removal(package).ok()?;
+        (!ids.iter().any(|id| self.kept.contains(id))).then_some(ids)
+    }
+
+    /// Uninstalls a package through Chocolatey, together with its empty wrappers.
+    fn through_chocolatey(&self, package: &Package) -> Option<Uninstaller> {
+        let choco = self.chocolatey.as_ref()?;
+        let ids = self.removal(package)?;
+        let mut warnings = Vec::new();
+        let others: Vec<&str> =
+            ids.iter().filter(|id| **id != package.id).map(String::as_str).collect();
+        let also = (!others.is_empty())
+            .then(|| format!("Also removes its empty wrappers: {}", others.join(", ")));
+        if package.id.to_lowercase().starts_with("visualstudio") {
+            warnings.push(BUILD_TOOLS.into());
+        }
+        if package.unfinished {
+            warnings.push("Chocolatey never finished installing it.".into());
+        }
+        Some(Uninstaller {
+            name: format!("{} (Chocolatey)", package.label()),
+            warnings,
+            also,
+            program: choco.program(),
+            args: format!("uninstall {} -y", ids.join(" ")),
+            how: How::Chocolatey { admin: choco.admin },
+            package: Some((choco.lib().join(&package.id), package.bytes)),
+        })
     }
 }
 
@@ -57,10 +112,24 @@ impl Installed {
 pub struct Uninstaller {
     pub name: String,
     pub warnings: Vec<String>,
+    /// What else goes along, if anything.
+    pub also: Option<String>,
     program: PathBuf,
     args: String,
+    how: How,
+    /// The folder and size of the Chocolatey package this removes.
+    package: Option<(PathBuf, u64)>,
+}
+
+/// How an uninstaller runs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum How {
     /// Without a window of its own, so Sweep's question is the only one.
-    silent: bool,
+    Silent,
+    /// Its own window opens and asks what it needs.
+    Window,
+    /// Shows its progress in a window, but asks nothing except for administrator rights.
+    Chocolatey { admin: bool },
 }
 
 impl Uninstaller {
@@ -68,8 +137,8 @@ impl Uninstaller {
     pub fn command(&self) -> String {
         format!("{} {}", self.program.display(), self.args).trim().to_string()
     }
-    pub fn silent(&self) -> bool {
-        self.silent
+    pub fn how(&self) -> How {
+        self.how
     }
 }
 
@@ -109,8 +178,44 @@ fn split(command: &str) -> Option<(PathBuf, String)> {
     (program.is_absolute() && program.is_file()).then_some((program, args))
 }
 
-/// The uninstallers for an item, or why there are none. Matches exactly rather than
+/// Whether an entry of "Installed apps" is this very item. Matches exactly rather than
 /// generously: starting the uninstaller of something else would be worse than none.
+fn belongs(program: &Program, item: &Item, installed: &Installed) -> bool {
+    let Some((exe, _)) = split(&program.uninstall) else { return false };
+    let location = program.location.trim().trim_matches('"');
+    let named = |start: &str, version: &str| {
+        program.name.strip_prefix(start).is_some_and(|rest| {
+            rest.strip_prefix(version).is_some_and(|r| r.is_empty() || r.starts_with(" ("))
+        })
+    };
+    let fits = match item.name.as_str() {
+        // One folder shared by all versions.
+        ".NET SDK" => {
+            let main = std::env::var_os("ProgramFiles").map(|p| PathBuf::from(p).join("dotnet"));
+            main.is_some_and(|m| same(&m, &item.path))
+                && item.version.split(", ").any(|v| named("Microsoft .NET SDK ", v))
+        }
+        "Python" => {
+            installed.pythons.iter().any(|p| same(p, &item.path)) && named("Python ", &item.version)
+        }
+        "Windows SDK" => {
+            let builds = item.version.split(", ").filter_map(|v| v.rsplit_once('.'));
+            let start = "Windows Software Development Kit - Windows ";
+            item.path.ends_with(r"Windows Kits\10")
+                && builds.into_iter().any(|(build, _)| {
+                    program.name.strip_prefix(start).is_some_and(|rest| {
+                        rest.strip_prefix(build).is_some_and(|r| r.starts_with('.'))
+                    })
+                })
+        }
+        _ => false,
+    };
+    let here = !location.is_empty() && same(Path::new(location), &item.path);
+    let holds_it = exe.parent().is_some_and(|p| same(p, &item.path));
+    fits || here || holds_it
+}
+
+/// The uninstallers for an item, or why there are none.
 pub fn uninstallers(
     item: &Item,
     installed: &Installed,
@@ -127,6 +232,13 @@ pub fn uninstallers(
                     Do that in Windows Settings, after saving what you need."
             .into());
     }
+    if let Some(choco) = installed.chocolatey.as_ref().filter(|c| same(&c.lib(), &item.path)) {
+        let found: Vec<_> = choco.apps().filter_map(|p| installed.through_chocolatey(p)).collect();
+        if found.is_empty() {
+            return Err("None of the apps can be uninstalled on its own.".into());
+        }
+        return Ok(found);
+    }
     let mut found = Vec::new();
     let folder = item.path.file_name().unwrap_or_default().to_string_lossy().into_owned();
     let parent = item.path.parent().unwrap_or(Path::new(""));
@@ -134,7 +246,7 @@ pub fn uninstallers(
     let managed = |label: String, tool: &str, args: String, warning: Option<&str>| {
         let program = tools::find(tool, &item.path)?;
         let warnings = warning.map(String::from).into_iter().collect();
-        Some(Uninstaller { name: label, warnings, program, args, silent: true })
+        Some(Uninstaller { name: label, warnings, also: None, program, args, how: How::Silent, package: None })
     };
     let plain = |text: &str| {
         !text.is_empty() && text.chars().all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c))
@@ -156,50 +268,36 @@ pub fn uninstallers(
 
     for program in &installed.programs {
         let Some((exe, args)) = split(&program.uninstall) else { continue };
-        let location = program.location.trim().trim_matches('"');
-        let named = |start: &str, version: &str| {
-            program.name.strip_prefix(start).is_some_and(|rest| {
-                rest.strip_prefix(version).is_some_and(|r| r.is_empty() || r.starts_with(" ("))
-            })
-        };
-        let fits = match item.name.as_str() {
-            // One folder shared by all versions.
-            ".NET SDK" => {
-                let main = std::env::var_os("ProgramFiles").map(|p| PathBuf::from(p).join("dotnet"));
-                main.is_some_and(|m| same(&m, &item.path))
-                    && item.version.split(", ").any(|v| named("Microsoft .NET SDK ", v))
-            }
-            "Python" => {
-                installed.pythons.iter().any(|p| same(p, &item.path)) && named("Python ", &item.version)
-            }
-            "Windows SDK" => {
-                let builds = item.version.split(", ").filter_map(|v| v.rsplit_once('.'));
-                let start = "Windows Software Development Kit - Windows ";
-                item.path.ends_with(r"Windows Kits\10")
-                    && builds.into_iter().any(|(build, _)| {
-                        program.name.strip_prefix(start).is_some_and(|rest| {
-                            rest.strip_prefix(build).is_some_and(|r| r.starts_with('.'))
-                        })
-                    })
-            }
-            _ => false,
-        };
-        let here = !location.is_empty() && same(Path::new(location), &item.path);
-        let holds_it = exe.parent().is_some_and(|p| same(p, &item.path));
-        if fits || here || holds_it {
+        if belongs(program, item, installed) {
             let mut warnings = Vec::new();
             if ["Visual Studio / Build Tools", "Windows SDK"].contains(&item.name.as_str()) {
-                warnings.push("Rust, Python packages and other tools may need it to build programs.".into());
+                warnings.push(BUILD_TOOLS.into());
             }
             if item.name == "Conda / Miniconda" {
                 warnings.push("All conda environments in it are removed as well.".into());
             }
+            // Without Chocolatey knowing about it, its list would be wrong afterwards.
+            let choco = installed.chocolatey.as_ref();
+            if let Some(package) = choco.and_then(|c| c.package_of(&program.name)) {
+                found.extend(installed.through_chocolatey(package).map(|mut u| {
+                    let new = warnings.iter().filter(|w| !u.warnings.contains(w)).cloned();
+                    let new: Vec<String> = new.collect();
+                    u.warnings.extend(new);
+                    u
+                }));
+                warnings.push(format!(
+                    "Chocolatey installed it as {} and would still list it afterwards.",
+                    package.id
+                ));
+            }
             found.push(Uninstaller {
                 name: program.name.clone(),
                 warnings,
+                also: None,
                 program: exe,
                 args,
-                silent: false,
+                how: How::Window,
+                package: None,
             });
         }
     }
@@ -210,6 +308,34 @@ pub fn uninstallers(
             .into());
     }
     Ok(found)
+}
+
+/// What the list of uninstallers leaves out, and why.
+pub fn notes(item: &Item, installed: &Installed) -> Vec<String> {
+    let Some(choco) = installed.chocolatey.as_ref().filter(|c| same(&c.lib(), &item.path)) else {
+        return Vec::new();
+    };
+    let mut notes: Vec<String> = Vec::new();
+    for app in choco.apps() {
+        match choco.removal(app) {
+            Err(others) => {
+                let need = if others.len() == 1 { "needs" } else { "need" };
+                let others = others.join(" and ");
+                notes.push(format!("{} stays, because {others} {need} it.", app.label()));
+            }
+            Ok(_) if installed.removal(app).is_none() => {
+                notes.push(format!("{} stays, because you marked it as Keep.", app.label()));
+            }
+            Ok(_) => {}
+        }
+    }
+    match choco.shared_parts() {
+        0 => {}
+        n => notes.push(format!(
+            "Not listed: {n} shared parts, such as Windows patches and runtimes that other programs may use."
+        )),
+    }
+    notes
 }
 
 /// Starts an uninstaller and waits for it. Looks for it once more first, so that nothing
@@ -223,21 +349,43 @@ pub fn uninstall(
 ) -> std::io::Result<Outcome> {
     let mut log = Log::open(history)?;
     let skipped = |why: String| Outcome::Skipped { why };
+    // An app in Chocolatey's list is logged as itself, not as the whole list.
+    let listed = chosen.package.as_ref().filter(|p| is_within(&p.0, &item.path));
+    let (path, name, bytes) = match listed {
+        Some((folder, bytes)) => (folder, chosen.name.as_str(), *bytes),
+        None => (&item.path, item.name.as_str(), item.freed),
+    };
     let outcome = match uninstallers(item, installed, limits) {
         Err(why) => skipped(why),
         Ok(found) if !found.contains(chosen) => skipped("The uninstaller changed since you looked.".into()),
-        Ok(_) if !item.path.exists() => skipped("It is not there any more.".into()),
+        Ok(_) if !path.exists() => skipped("It is not there any more.".into()),
         Ok(_) => {
-            log.start(&item.path, &item.name)?;
-            let result = if chosen.silent { run_silent(chosen) } else { run_visible(chosen) };
-            match result {
-                _ if !item.path.exists() => Outcome::Uninstalled { bytes: item.freed },
-                Ok(()) => skipped("The uninstaller closed, but the folder is still there.".into()),
-                Err(why) => skipped(why),
+            log.start(path, name)?;
+            let result = match chosen.how {
+                How::Silent => run_silent(chosen),
+                How::Window => run_visible(chosen, false),
+                How::Chocolatey { admin } => run_visible(chosen, admin),
+            };
+            let removed = chosen.package.as_ref().map(|p| !p.0.exists());
+            match (result, removed) {
+                _ if !path.exists() => Outcome::Uninstalled { bytes },
+                (Err(why), _) => skipped(why),
+                (Ok(()), Some(true)) => Outcome::Partly {
+                    bytes: 0,
+                    why: format!("Uninstalled, but some files are still in {}", path.display()),
+                },
+                (Ok(()), Some(false)) => skipped(
+                    "Chocolatey did not remove it. The reason is in choco.summary.log, in the \
+                     logs folder of Chocolatey."
+                        .into(),
+                ),
+                (Ok(()), None) => {
+                    skipped("The uninstaller closed, but the folder is still there.".into())
+                }
             }
         }
     };
-    let _ = log.end(&item.path, &item.name, &outcome);
+    let _ = log.end(path, name, &outcome);
     Ok(outcome)
 }
 
@@ -261,8 +409,8 @@ fn run_silent(chosen: &Uninstaller) -> Result<(), String> {
 }
 
 /// Starts it the way Windows does, including the question for administrator rights.
-fn run_visible(chosen: &Uninstaller) -> Result<(), String> {
-    win::start_and_wait(&chosen.program, &chosen.args)
+fn run_visible(chosen: &Uninstaller, admin: bool) -> Result<(), String> {
+    win::start_and_wait(&chosen.program, &chosen.args, admin)
         .map_err(|e| format!("The uninstaller did not start: {e}"))
 }
 
@@ -382,5 +530,85 @@ mod tests {
         assert!(there);
         assert_eq!(gone, Outcome::Uninstalled { bytes: 9 });
         assert_eq!(past.runs.iter().map(|r| r.items.len()).sum::<usize>(), 2);
+    }
+
+    fn with_chocolatey(base: &Path) -> Installed {
+        Installed {
+            programs: vec![program("Python 3.12.5 (64-bit)", "", MSI)],
+            pythons: vec![r"C:\Python312\".into()],
+            chocolatey: Chocolatey::read(base),
+            ..Default::default()
+        }
+    }
+
+    fn package_list(base: &Path) -> Item {
+        let mut list = item("Chocolatey packages", "", &base.join("lib").display().to_string());
+        list.category = Category::PackageCache;
+        list
+    }
+
+    #[test]
+    fn chocolatey_comes_first_for_what_it_installed() {
+        let base = crate::chocolatey::tests::sample("choco-match");
+        let installed = with_chocolatey(&base);
+        let python = item("Python", "3.12.5", r"C:\Python312");
+        let list = uninstallers(&python, &installed, &Limits::default()).unwrap();
+        assert_eq!(list.len(), 2);
+        assert!(list[0].command().ends_with(r"choco.exe uninstall python python3 python312 -y"));
+        assert!(list[0].also.as_ref().unwrap().contains("python, python3"));
+        assert!(list[1].warnings[0].contains("would still list it"));
+
+        let packages = package_list(&base);
+        let names = found(&packages, &installed);
+        assert_eq!(names.len(), 3, "{names:?}");
+        assert!(!names.iter().any(|n| n.contains("buildtools") || n.contains("vcredist")));
+        let left_out = notes(&packages, &installed).join(" ");
+        assert!(left_out.contains("because workload needs it") && left_out.contains("2 shared parts"));
+
+        // Keeping the Python folder protects the package that would remove it.
+        let keeps = Keeps::new(vec![python.path.clone()]);
+        let installed = installed.protect(&[python], &keeps);
+        assert_eq!(found(&packages, &installed).len(), 2);
+        assert!(notes(&packages, &installed).join(" ").contains("marked it as Keep"));
+        // A folder that only looks like Chocolatey's isn't touched.
+        let other = item("Chocolatey packages", "", r"C:\code\chocolatey\lib");
+        assert!(found(&Item { category: Category::PackageCache, ..other }, &installed).is_empty());
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
+    fn a_package_is_uninstalled_and_logged_as_itself() {
+        let base = crate::chocolatey::tests::sample("choco-run");
+        let source = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fake_choco.rs.txt");
+        let built = Command::new("rustc")
+            .args(["--edition", "2024", "--crate-name", "choco", "-o"])
+            .arg(base.join("choco.exe"))
+            .arg(source)
+            .status()
+            .unwrap();
+        assert!(built.success());
+        let installed = with_chocolatey(&base);
+        let list = package_list(&base);
+        let limits = Limits { only: vec![base.clone()], ..Default::default() };
+        let log = base.join("history.jsonl");
+        let run = |start: &str| {
+            let options = uninstallers(&list, &installed, &limits).unwrap();
+            let chosen = options.iter().find(|o| o.name.contains(start)).unwrap();
+            uninstall(&list, chosen, &installed, &limits, &log).unwrap()
+        };
+        std::fs::write(base.join("refuse"), "").unwrap();
+        let refused = run("make");
+        std::fs::remove_file(base.join("refuse")).unwrap();
+        let done = [run("make"), run("python312"), run("make")];
+        let past = crate::history(&log).unwrap();
+        let left = Chocolatey::read(&base).unwrap();
+        std::fs::remove_dir_all(&base).unwrap();
+        assert!(matches!(&refused, Outcome::Skipped { why } if why.contains("did not remove")), "{refused:?}");
+        assert!(matches!(done[0], Outcome::Uninstalled { .. }), "{done:?}");
+        assert!(matches!(done[1], Outcome::Uninstalled { .. }), "{done:?}");
+        assert!(matches!(&done[2], Outcome::Skipped { why } if why.contains("not there")), "{done:?}");
+        let left: Vec<&str> = left.packages.iter().map(|p| p.id.as_str()).collect();
+        assert_eq!(left, ["buildtools", "KB123", "vcredist140", "workload"]);
+        assert!(past.runs.iter().any(|r| r.items[0].path.ends_with(r"lib\python312")));
     }
 }

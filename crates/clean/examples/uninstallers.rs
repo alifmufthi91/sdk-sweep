@@ -1,6 +1,6 @@
 //! Lists which official uninstaller belongs to each SDK found on this PC, and which
 //! folders share files with others. Starts and changes nothing.
-use sweep_clean::{Installed, Limits, Status, status, uninstallers};
+use sweep_clean::{Installed, Limits, Status, notes, status, uninstallers};
 use sweep_scan::{Options, Progress, Rules, scan, size_label};
 
 fn main() {
@@ -12,6 +12,9 @@ fn main() {
     let installed = Installed::read();
     for item in report.items.iter().filter(|i| status(i).0 == Status::Uninstall) {
         println!("\n{} {} ({})", item.name, item.version, item.path.display());
+        for note in notes(item, &installed) {
+            println!("   . {note}");
+        }
         match uninstallers(item, &installed, &Limits::default()) {
             Err(why) => println!("   - {why}"),
             Ok(list) => {

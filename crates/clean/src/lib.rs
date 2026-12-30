@@ -15,6 +15,7 @@
 //! - Every step is written to a log first. Without a log nothing is removed.
 
 mod bin;
+mod chocolatey;
 mod facts;
 mod history;
 mod keep;
@@ -26,11 +27,12 @@ mod tools;
 mod uninstall;
 mod win;
 
+pub use chocolatey::{Chocolatey, Package};
 pub use history::{History, Past, Run, history};
 pub use keep::Keeps;
 pub use remove::{Outcome, Outcomes, Progress, clean};
 pub use restore::{can_restore, restore};
 pub use review::{Entry, Limits, Method, Review, refusal, review};
 pub use status::{Status, status};
-pub use uninstall::{Installed, Program, Uninstaller, uninstall, uninstallers};
+pub use uninstall::{How, Installed, Program, Uninstaller, notes, uninstall, uninstallers};
 pub use win::local_time;

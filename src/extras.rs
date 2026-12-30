@@ -6,7 +6,7 @@ use glassloom::gpui::{
     AnyElement, App, Context, FontWeight, Hsla, Rgba, SharedString, Window, div, prelude::*, px, uniform_list,
 };
 use sweep_clean::{
-    History, Installed, Outcome, Past, Uninstaller, can_restore, history, local_time, restore,
+    History, How, Installed, Outcome, Past, Uninstaller, can_restore, history, local_time, notes, restore,
     uninstall, uninstallers,
 };
 use sweep_scan::{Item, size_label};
@@ -112,7 +112,8 @@ impl Sweep {
     fn ask_uninstall(&mut self, path: PathBuf, cx: &mut Context<Self>) {
         let item = self.report.iter().flat_map(|r| &r.items).find(|i| i.path == path).cloned();
         let (Some(item), Some(limits)) = (item, self.limits()) else { return };
-        let installed = Installed::read();
+        let items = self.report.as_ref().map_or(&[][..], |r| &r.items);
+        let installed = Installed::read().protect(items, &limits.keeps);
         let options = uninstallers(&item, &installed, &limits);
         self.show(Extra::Uninstall(Removal { item, installed, options, state: State::Asking }), cx);
     }
@@ -128,6 +129,7 @@ impl Sweep {
         let (item, installed) = (item.clone(), installed.clone());
         let path = item.path.clone();
         let log = folder.join("history.jsonl");
+        let everywhere = matches!(chosen.how(), How::Chocolatey { .. });
         self.in_background(
             move || uninstall(&item, &chosen, &installed, &limits, &log),
             move |this, result, cx| {
@@ -139,7 +141,9 @@ impl Sweep {
                 if let Some(removal) = this.removal() {
                     removal.state = State::Ended(result);
                 }
-                this.start_scan(Some(("what was uninstalled".into(), vec![path])), cx);
+                // Chocolatey removes folders elsewhere, so only a full scan shows the result.
+                let part = (!everywhere).then(|| ("what was uninstalled".into(), vec![path]));
+                this.start_scan(part, cx);
             },
             cx,
         );
@@ -218,11 +222,13 @@ impl Sweep {
             let _ = view.update(cx, |this, cx| this.keep(path.clone(), true, cx));
         };
         let busy = self.running.is_some();
+        let many = item.name == "Chocolatey packages";
+        let label = if many { "Show apps…" } else { "Uninstall…" };
         div()
             .flex()
             .justify_between()
             .mx(px(-8.))
-            .child(glass.button("uninstall", "Uninstall…", 110., 30., ask).disabled(busy))
+            .child(glass.button("uninstall", label, 110., 30., ask).disabled(busy))
             .child(glass.button("keep", "Keep", 64., 30., keep))
             .into_any_element()
     }
@@ -268,8 +274,9 @@ impl Sweep {
                 content.push(self.lines(count, ink, window, cx));
                 (content, vec![glass.action("done", "Close", 100., close).into_any_element()])
             }
-            Extra::Uninstall(Removal { item, options, state, .. }) => {
-                self.uninstall_screen(item, options, state, close, glass, ink, cx)
+            Extra::Uninstall(Removal { item, installed, options, state }) => {
+                let notes = notes(item, installed);
+                self.uninstall_screen(item, options, &notes, state, close, glass, ink, cx)
             }
         }
     }
@@ -328,6 +335,7 @@ impl Sweep {
         &self,
         item: &Item,
         options: &Result<Vec<Uninstaller>, String>,
+        notes: &[String],
         state: &State,
         close: impl Fn(&mut Window, &mut App) + 'static,
         glass: Glass,
@@ -335,8 +343,12 @@ impl Sweep {
         cx: &mut Context<Self>,
     ) -> Parts {
         let mut content = vec![
-            big(format!("Uninstall {}", item.name)),
-            small(format!("{}  {}", item.version, item.path.display())),
+            big(if item.name == "Chocolatey packages" {
+                "Apps from Chocolatey".into()
+            } else {
+                format!("Uninstall {}", item.name)
+            }),
+            small(format!("{}  {}", item.version, item.path.display()).trim().to_string()),
             rule(ink),
         ];
         match (state, options) {
@@ -347,7 +359,7 @@ impl Sweep {
                         Ok(Outcome::Uninstalled { bytes }) => {
                             format!("Uninstalled. {} freed.", size_label(*bytes))
                         }
-                        Ok(Outcome::Skipped { why }) => why.clone(),
+                        Ok(Outcome::Skipped { why } | Outcome::Partly { why, .. }) => why.clone(),
                         Ok(_) => "Finished.".into(),
                     })
                     .into_any_element(),
@@ -357,25 +369,37 @@ impl Sweep {
             ),
             (State::Asking, Err(why)) => content.push(div().child(why.clone()).into_any_element()),
             (State::Asking, Ok(list)) => {
+                let mut options = Vec::new();
                 for (n, option) in list.iter().enumerate() {
                     let view = cx.weak_entity();
                     let chosen = option.clone();
                     let start = move |_: &mut Window, cx: &mut App| {
                         let _ = view.update(cx, |this, cx| this.start_uninstall(chosen.clone(), cx));
                     };
-                    let (label, how) = if option.silent() {
-                        ("Uninstall now", "This starts at once and asks nothing further:")
-                    } else {
-                        ("Open its uninstaller", "Its own window opens. Follow the steps there:")
+                    let (label, how) = match option.how() {
+                        How::Silent => {
+                            ("Uninstall now", "This starts at once and asks nothing further:")
+                        }
+                        How::Window => {
+                            ("Open its uninstaller", "Its own window opens. Follow the steps there:")
+                        }
+                        How::Chocolatey { admin: true } => (
+                            "Uninstall now",
+                            "Windows asks for administrator rights, then this runs without further questions:",
+                        ),
+                        How::Chocolatey { admin: false } => {
+                            ("Uninstall now", "This runs without further questions:")
+                        }
                     };
-                    content.push(heading(option.name.clone()));
-                    content.extend(option.warnings.iter().map(|w| {
+                    options.push(heading(option.name.clone()));
+                    options.extend(option.warnings.iter().map(|w| {
                         div().child(format!("Careful: {w}")).into_any_element()
                     }));
-                    content.push(small(how));
-                    content.push(small(option.command()));
-                    let id = ["start-0", "start-1", "start-2", "start-3"][n.min(3)];
-                    content.push(
+                    options.extend(option.also.clone().map(small));
+                    options.push(small(how));
+                    options.push(small(option.command()));
+                    let id = SharedString::from(format!("start-{n}"));
+                    options.push(
                         div()
                             .flex()
                             .pt(px(4.))
@@ -384,9 +408,24 @@ impl Sweep {
                             .into_any_element(),
                     );
                 }
+                options.extend(notes.iter().cloned().map(small));
+                content.push(
+                    div()
+                        .id("options")
+                        .flex_1()
+                        .min_h_0()
+                        .overflow_y_scroll()
+                        .flex()
+                        .flex_col()
+                        .gap(px(6.))
+                        .children(options.into_iter().map(|o| div().flex_none().child(o)))
+                        .into_any_element(),
+                );
             }
         }
-        content.push(div().flex_1().into_any_element());
+        if !matches!((state, options), (State::Asking, Ok(_))) {
+            content.push(div().flex_1().into_any_element());
+        }
         let label = if matches!(state, State::Ended(_)) { "Done" } else { "Cancel" };
         let running = matches!(state, State::Running);
         let button = glass.button("cancel", label, 100., 34., close).disabled(running);
