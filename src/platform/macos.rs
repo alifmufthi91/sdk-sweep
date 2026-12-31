@@ -20,6 +20,8 @@ impl Platform for MacOs {
     const SHOW_LABEL: &str = "Show in Finder";
     const ROOT_NAME: Option<&str> = Some("This Mac");
     const WINDOW_BUTTONS: Option<Point<Pixels>> = Some(point(px(16.), px(15.)));
+    /// There are no downloads for it yet.
+    const CAN_UPDATE: bool = false;
 
     fn home() -> Option<PathBuf> {
         std::env::var_os("HOME").map(PathBuf::from)

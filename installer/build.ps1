@@ -1,4 +1,5 @@
 # Builds the release version and the installer: dist\SDK-Sweep-Setup-<version>.exe
+# and signs it for updates: dist\update-windows.txt. Both belong in the release on GitHub.
 # Needs NSIS. Uses the one in PATH, or the copy that electron-builder keeps.
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot
@@ -27,3 +28,15 @@ $output = Join-Path $dist "SDK-Sweep-Setup-$version.exe"
 & $nsis /V2 "/DVERSION=$version" "/DSOURCE=$root\target\release\sweep.exe" "/DOUTPUT=$output" "$PSScriptRoot\sweep.nsi"
 if ($LASTEXITCODE) { throw 'The installer could not be built.' }
 Write-Output $output
+
+# What the app checks before it updates itself. It belongs next to the installer in the release.
+$key = Join-Path $env:USERPROFILE '.sdk-sweep\update-key.txt'
+if (Test-Path $key) {
+    $signed = Join-Path $dist 'update-windows.txt'
+    Push-Location $root
+    try { cargo run -q --release -p sweep-update --example sign -- release $key $version $output $signed } finally { Pop-Location }
+    if ($LASTEXITCODE) { throw 'The update could not be signed.' }
+    Write-Output $signed
+} else {
+    Write-Warning "There is no key at $key, so this installer can't be offered as an update."
+}

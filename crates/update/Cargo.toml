@@ -1,0 +1,17 @@
+[package]
+name = "sweep-update"
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+description = "Finds, checks and starts new versions of SDK Sweep. The only part that goes online."
+
+[dependencies]
+ed25519-dalek = { version = "2", default-features = false, features = ["std", "zeroize"] }
+sha2 = "0.10"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.101.0", features = ["Win32_Networking_WinHttp"] }
+
+# For making the key, see examples/sign.rs.
+[dev-dependencies]
+getrandom = { version = "0.3", features = ["std"] }

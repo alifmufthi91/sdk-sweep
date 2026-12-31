@@ -10,7 +10,7 @@ Most important first.
 ## Later
 
 - [ ] Report a problem: designed in Claude Design, but how to send reports is still open
-- [ ] Find a way to update automatically through GitHub Releases, now that the project is open source
+- [ ] Updates on macOS: needs a certificate from Apple, so that downloaded versions open
 
 ## Done
 
@@ -26,3 +26,5 @@ Most important first.
 - [x] New design from Claude Design, without settings (2026-12-30)
 - [x] Delete the demo folder (2026-12-30)
 - [x] Settings, Keep list, FAQ and About (2026-12-30)
+- [x] macOS version: scan and clean to the Trash (2026-12-31)
+- [x] Updates through GitHub Releases on Windows (2026-12-31)

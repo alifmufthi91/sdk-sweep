@@ -36,6 +36,9 @@ pub trait Platform {
     /// the title bar has buttons of its own.
     const WINDOW_BUTTONS: Option<Point<Pixels>>;
 
+    /// Whether SDK Sweep can replace itself with a newer version.
+    const CAN_UPDATE: bool;
+
     fn home() -> Option<PathBuf>;
     /// Where settings and the last scan are kept.
     fn data_folder() -> Option<PathBuf>;

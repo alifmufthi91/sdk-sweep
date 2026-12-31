@@ -40,6 +40,8 @@ pub struct Settings {
     pub suggest_caches: bool,
     pub suggest_builds: bool,
     pub suggest_idle: bool,
+    /// Asks GitHub for a new version once a day.
+    pub check_updates: bool,
 }
 
 impl Default for Settings {
@@ -57,6 +59,7 @@ impl Default for Settings {
             suggest_caches: true,
             suggest_builds: true,
             suggest_idle: true,
+            check_updates: true,
         }
     }
 }

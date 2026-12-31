@@ -60,8 +60,41 @@ VIAddVersionKey LegalCopyright "Copyright 2026 Kienz, Apache License 2.0"
   closed:
 !macroend
 
+; Set by SDK Sweep when it updates itself. It is about to close then, and opens again at the end.
+Var Update
+
+Function .onInit
+  StrCpy $Update 0
+  ${GetParameters} $0
+  ClearErrors
+  ${GetOptions} $0 "/UPDATE" $1
+  IfErrors done
+  StrCpy $Update 1
+  done:
+FunctionEnd
+
+Function .onInstSuccess
+  StrCmp $Update 1 0 done
+  Exec '"$INSTDIR\sweep.exe"'
+  done:
+FunctionEnd
+
 Section "SDK Sweep" MAIN
   SectionIn RO
+  StrCmp $Update 1 0 not_waiting
+  ; At most 30 seconds.
+  StrCpy $1 0
+  wait:
+  ClearErrors
+  FileOpen $0 "$INSTDIR\sweep.exe" a
+  IfErrors 0 closed_itself
+  IntOp $1 $1 + 1
+  IntCmp $1 120 not_waiting 0 not_waiting
+  Sleep 250
+  Goto wait
+  closed_itself:
+  FileClose $0
+  not_waiting:
   !insertmacro WAIT_UNTIL_CLOSED
   SetOutPath "$INSTDIR"
   File "/oname=sweep.exe" "${SOURCE}"
@@ -114,6 +147,9 @@ Section /o "un.Settings, Keep list and history" UNDATA
   Delete "$LOCALAPPDATA\${NAME}\history.jsonl"
   Delete "$LOCALAPPDATA\${NAME}\last-scan.json"
   Delete "$LOCALAPPDATA\${NAME}\licenses.txt"
+  Delete "$LOCALAPPDATA\${NAME}\update.txt"
+  Delete "$LOCALAPPDATA\${NAME}\update\SDK-Sweep-Setup-*.exe"
+  RMDir "$LOCALAPPDATA\${NAME}\update"
   Delete "$LOCALAPPDATA\${NAME}\*.new"
   RMDir "$LOCALAPPDATA\${NAME}"
 SectionEnd

@@ -55,7 +55,7 @@ impl Section {
     }
 }
 
-const FAQ: [(&str, &str); 8] = [
+const FAQ: [(&str, &str); 9] = [
     (
         "Does scanning remove anything?",
         "No. Scanning only looks. Files are removed only after you choose them and confirm on the Review page.",
@@ -91,6 +91,12 @@ const FAQ: [(&str, &str); 8] = [
     (
         "Why does a project count as idle?",
         "Nothing in it has changed for a while. You set how long under Settings, Projects.",
+    ),
+    (
+        "Does SDK Sweep go online?",
+        "Only for its own updates. Once a day it asks GitHub for the newest version, and it downloads one only when you \
+         press Update. GitHub sees your internet address, like any website, but nothing about your files. You can turn \
+         this off under Settings, About.",
     ),
 ];
 
@@ -802,11 +808,16 @@ impl Sweep {
             )
             .child(self.copier("copy-version", "Copy version", VERSION, cx));
         let text = "Finds the SDKs, caches and project dependencies your tools leave behind, and cleans what you choose.";
-        vec![
+        let mut parts = vec![
             div()
                 .child(head)
                 .child(div().mb(px(22.)).max_w(px(560.)).text_size(px(15.)).line_height(px(22.)).child(text))
                 .into_any_element(),
+        ];
+        if Os::CAN_UPDATE {
+            parts.extend(self.update_settings(cx));
+        }
+        parts.extend([
             fact("Made by", div().child(MAKER).into_any_element()),
             fact(
                 "Contact",
@@ -827,6 +838,25 @@ impl Sweep {
                     .child(div().child("glassloom, MIT License"))
                     .child(div().mt(px(10.)).flex().child(licenses))
                     .into_any_element(),
+            ),
+        ]);
+        parts
+    }
+
+    fn update_settings(&self, cx: &mut Context<Self>) -> [AnyElement; 2] {
+        let view = cx.weak_entity();
+        let check = move |_: &mut Window, cx: &mut App| drop(view.update(cx, |this, cx| this.check_updates(true, cx)));
+        let act = self.update_button("update-here", 44., cx).unwrap_or_else(|| {
+            sized_button("check-now", Kind::Quiet, "Check now", 44., 14., 20., check).enabled(self.updates.resting())
+        });
+        let on = self.settings.check_updates;
+        let flip = self.setter(|s| s.check_updates = !s.check_updates, cx);
+        [
+            setting("Updates", self.updates.status(), act.into_any_element()),
+            setting(
+                "Look for updates",
+                "Asks GitHub once a day and tells nothing about you or this PC. You decide when to install one.",
+                switch("check-updates", on, self.knob(300, on), flip).into_any_element(),
             ),
         ]
     }

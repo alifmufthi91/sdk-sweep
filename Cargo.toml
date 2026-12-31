@@ -11,6 +11,7 @@ serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
 sweep-clean = { path = "crates/clean" }
 sweep-scan = { path = "crates/scan" }
+sweep-update = { path = "crates/update" }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.101.0", features = [
@@ -32,7 +33,7 @@ glassloom = { path = "vendor/glassloom" }
 glassloom-gpui-desktop = { path = "vendor/glassloom-gpui-desktop" }
 
 [workspace]
-members = ["crates/clean", "crates/scan"]
+members = ["crates/clean", "crates/scan", "crates/update"]
 exclude = ["vendor"]
 
 # The macros of `objc` ask for a feature that doesn't exist.

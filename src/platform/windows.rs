@@ -19,6 +19,7 @@ impl Platform for Windows {
     const SHOW_LABEL: &str = "Show in Explorer";
     const ROOT_NAME: Option<&str> = None;
     const WINDOW_BUTTONS: Option<Point<Pixels>> = None;
+    const CAN_UPDATE: bool = true;
 
     fn home() -> Option<PathBuf> {
         std::env::var_os("USERPROFILE").map(PathBuf::from)

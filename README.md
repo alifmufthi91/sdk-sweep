@@ -33,7 +33,9 @@ The full list is in [signatures.json](crates/scan/signatures.json).
    rights. The installer isn't signed, so you may see a warning about it.
 2. Open **SDK Sweep** from the Start menu.
 
-To update, close SDK Sweep and run the newer installer. Your settings, Keep list and history stay.
+SDK Sweep tells you when there is a new version. Press **Update** in the title bar, and it downloads it and
+restarts. Your settings, Keep list and history stay. Versions before 2.3 can't do this: close SDK Sweep and
+run the newer installer once.
 To uninstall, use **Installed apps** in the system settings. It is made for 64-bit PCs and tested on
 Windows 11.
 
@@ -122,11 +124,18 @@ The keyboard works too: `Tab` moves, `Enter` presses, `Ctrl+F` searches, `F5` re
 - System folders, folders of installed programs, your personal folders, and Docker and WSL data are never cleaned.
 - Anything with files that are only in the cloud, such as in OneDrive, is never cleaned.
 - Everything it removes is written to a log first, which is what History shows.
+- It installs only updates that are signed with the key of its maker, and only when you press Update.
+
+## When it goes online
+
+Only for updates, on Windows. Once a day it asks GitHub for the newest version. That tells nothing about
+your files, but GitHub sees your internet address, like any website. Turn it off under **Settings**, **About**.
 
 ## Files it keeps
 
 In `%LOCALAPPDATA%\Sweep`: `settings.json`, `keep.json`, `history.jsonl` (the log of everything removed),
-`last-scan.json`, and `licenses.txt` once you opened the licenses. All of it stays on your PC.
+`last-scan.json`, `update.txt` (the last answer about updates), and `licenses.txt` once you opened the
+licenses. An update is downloaded to `update` and removed afterwards. All of it stays on your PC.
 
 The app was called Sweep until version 2.1. Folders, the program file and the registry keep that name,
 so that updates find what older versions stored.
@@ -149,11 +158,22 @@ so that updates find what older versions stored.
 
 The installer needs NSIS, either in PATH or the copy electron-builder keeps.
 
+### Release a version
+
+1. Raise the version in `Cargo.toml` and run `installer\build.ps1`.
+2. Make a release on GitHub with the tag `v<version>`, and add both files from `dist`: the installer and
+   `update-windows.txt`. Without the second one, nobody is offered the update.
+
+The script signs with the private key in `%USERPROFILE%\.sdk-sweep\update-key.txt`. The app knows only the
+public one, `KEY` in `crates/update/src/lib.rs`. A fork needs a key of its own:
+`cargo run -p sweep-update --example sign -- new-key FILE`.
+
 ### Parts
 
 - `crates/scan` finds things. It only reads. What it looks for is in `signatures.json`.
 - `crates/clean` is the only part that removes anything. All safety rules are enforced
   there and listed at the top of `src/lib.rs`; `tests/rules.rs` tries to break each one.
+- `crates/update` finds, checks and starts new versions. It is the only part that goes online.
 - `src` is the window. `ui.rs` holds colors, glass, text, buttons and motion, `tube.rs` the
   glass tube, and the other files the pages.
 - `vendor/glassloom-gpui-desktop` is the published crate plus a few functions, listed in its
@@ -163,7 +183,8 @@ The installer needs NSIS, either in PATH or the copy electron-builder keeps.
 
 `SWEEP_DATA` names another folder for the files above, which helps to try things without touching your
 own settings and history.
-In development builds, `SWEEP_SOLID=1` shows the app without transparency.
+In development builds, `SWEEP_SOLID=1` shows the app without transparency, and `SWEEP_UPDATES="<address> <public key>"`
+looks for updates somewhere else.
 
 ## License
 

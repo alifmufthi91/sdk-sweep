@@ -5,13 +5,15 @@ import pathlib
 import subprocess
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-TARGET = "x86_64-pc-windows-msvc"
+TARGETS = ["x86_64-pc-windows-msvc", "aarch64-apple-darwin", "x86_64-apple-darwin"]
 
 run = lambda *args: subprocess.run(["cargo", *args], cwd=ROOT, capture_output=True, text=True, encoding="utf8", check=True).stdout
-packages = {p["id"]: p for p in json.loads(run("metadata", "--format-version", "1", "--filter-platform", TARGET))["packages"]}
-# Only what ends up in the program, not what is needed to build or test it.
-tree = run("tree", "--edges", "normal,no-proc-macro", "--target", TARGET, "--prefix", "none", "--format", "{p}", "-p", "sweep")
-used = {tuple(line.split()[:2]) for line in tree.splitlines() if line.strip()}
+packages, used = {}, set()
+for target in TARGETS:
+    packages |= {p["id"]: p for p in json.loads(run("metadata", "--format-version", "1", "--filter-platform", target))["packages"]}
+    # Only what ends up in the program, not what is needed to build or test it.
+    tree = run("tree", "--edges", "normal,no-proc-macro", "--target", target, "--prefix", "none", "--format", "{p}", "-p", "sweep")
+    used |= {tuple(line.split()[:2]) for line in tree.splitlines() if line.strip()}
 
 texts, plain = {}, []
 for p in sorted(packages.values(), key=lambda p: (p["name"].lower(), p["version"])):

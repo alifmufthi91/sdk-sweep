@@ -16,6 +16,7 @@ mod store;
 mod suggest;
 mod tube;
 mod ui;
+mod updates;
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -41,6 +42,7 @@ use settings_page::Section;
 use sweep_clean::{CAN_CLEAN, Keeps};
 use sweep_scan::{Item, Options, Progress, Report, Rules, rescan, scan, size_label};
 use ui::{GROUND, INK, Motion, icon, press, white};
+use updates::Updates;
 
 const TITLE_BAR: f32 = 44.;
 const SIDE: f32 = 28.;
@@ -157,6 +159,8 @@ struct Sweep {
     settings_problem: Option<String>,
     /// The settings now include places the last scan left out.
     stale: bool,
+    settings_readable: bool,
+    updates: Updates,
 }
 
 impl Sweep {
@@ -201,6 +205,7 @@ impl Sweep {
         })
         .detach();
         let loaded = store::folder().map_or(Ok(Settings::default()), |f| Settings::load(&f));
+        let settings_readable = loaded.is_ok();
         let settings = loaded.clone().unwrap_or_default();
         settings_page::follow(&settings);
         let mut this = Self {
@@ -241,7 +246,10 @@ impl Sweep {
             copied: None,
             settings_problem: None,
             stale: false,
+            settings_readable,
+            updates: Updates::load(),
         };
+        this.watch_updates(cx);
         if this.only.is_empty()
             && let Some(saved) = store::folder().and_then(|f| store::load(&f))
         {
@@ -568,6 +576,7 @@ impl Sweep {
             Some(Screen::Extra(extra)) => extra.busy(),
             _ => self.watching || (self.report.is_none() && self.only.is_empty()),
         };
+        let update = self.update_button("update", 30., cx).map(|b| div().occlude().mr(px(8.)).child(b));
         let view = cx.weak_entity();
         let past = move |_: &mut Window, cx: &mut App| drop(view.update(cx, Self::show_history));
         let settings = {
@@ -626,6 +635,7 @@ impl Sweep {
                     )
                     .child(div().font_weight(ui::MEDIUM).text_color(ink).child("SDK Sweep")),
             )
+            .children(update)
             .child(settings.enabled(!busy || self.report.is_none() && !self.watching).tip("Settings"))
             .children(CAN_CLEAN.then(|| history.enabled(!busy).tip("History")))
             .map(|bar| {
