@@ -7,6 +7,7 @@ mod browse;
 mod cleaning;
 mod data;
 mod extras;
+mod platform;
 mod projects;
 mod scanning;
 mod settings;
@@ -28,15 +29,16 @@ use glassloom::{
     GlassButton, GlassTextField, GlassTextInputBorderShape,
     gpui::{
         AnyElement, App, Application, Bounds, Context, Entity, FocusHandle, Focusable, Image, ImageFormat,
-        KeyDownEvent, Render, ScrollHandle, TitlebarOptions, UniformListScrollHandle, Window, WindowBounds,
+        KeyDownEvent, MouseButton, Render, ScrollHandle, TitlebarOptions, UniformListScrollHandle, Window, WindowBounds,
         WindowControlArea, WindowOptions, div, img, prelude::*, px, rgb, size,
     },
 };
+use platform::{Os, Platform};
 use projects::Worked;
 use scanning::Running;
 use settings::{Settings, Startup};
 use settings_page::Section;
-use sweep_clean::Keeps;
+use sweep_clean::{CAN_CLEAN, Keeps};
 use sweep_scan::{Item, Options, Progress, Report, Rules, rescan, scan, size_label};
 use ui::{GROUND, INK, Motion, icon, press, white};
 
@@ -172,9 +174,9 @@ impl Sweep {
             })
             .unwrap_or(true)
         });
-        // The title bar is dimmed in the background, and Windows settings may have changed.
+        // The title bar is dimmed in the background, and settings of the system may have changed.
         cx.observe_window_activation(window, |_, _, cx| {
-            ui::read_windows_settings();
+            ui::read_system_settings();
             cx.notify();
         })
         .detach();
@@ -291,7 +293,7 @@ impl Sweep {
                 _ => scan(&rules, &options, &progress),
             };
             let result = result.map(|report| {
-                let worked = projects::last_worked(&report);
+                let worked = projects::last_worked(&report, &options.skip);
                 (report, worked)
             });
             let _ = send.send(result);
@@ -387,7 +389,7 @@ impl Sweep {
             drive: self.drive.as_deref(),
         };
         self.groups = data::groups(report, &about, self.grouping, &self.query);
-        self.space = report.roots.iter().filter_map(|r| Some((r.clone(), store::space(r)?))).collect();
+        self.space = report.roots.iter().filter_map(|r| Some((r.clone(), Os::space(r)?))).collect();
         if self.selected_item().is_none() {
             self.selected = None;
         }
@@ -514,7 +516,7 @@ impl Sweep {
                 }
                 cx.notify();
             }
-            "f" if browsing && event.keystroke.modifiers.control => {
+            "f" if browsing && event.keystroke.modifiers.secondary() => {
                 window.focus(&self.search.focus_handle(cx));
             }
             "f5" if browsing => self.rescan_all(cx),
@@ -606,7 +608,14 @@ impl Sweep {
                     .flex_1()
                     .h_full()
                     .window_control_area(WindowControlArea::Drag)
-                    .pl(px(SIDE))
+                    .pl(px(Os::WINDOW_BUTTONS.map_or(SIDE, |_| 84.)))
+                    // Windows moves the window by itself, because of the control area.
+                    .when(Os::WINDOW_BUTTONS.is_some(), |d| {
+                        d.on_mouse_down(MouseButton::Left, |event, window, _| match event.click_count {
+                            2 => window.titlebar_double_click(),
+                            _ => window.start_window_move(),
+                        })
+                    })
                     .flex()
                     .items_center()
                     .gap(px(10.))
@@ -618,15 +627,20 @@ impl Sweep {
                     .child(div().font_weight(ui::MEDIUM).text_color(ink).child("SDK Sweep")),
             )
             .child(settings.enabled(!busy || self.report.is_none() && !self.watching).tip("Settings"))
-            .child(history.enabled(!busy).tip("History"))
-            .child(div().w(px(1.)).h(px(16.)).mx(px(7.)).bg(white(0.18)))
-            .child(control(WindowControlArea::Min, "minimize", 0))
-            .child(control(
-                WindowControlArea::Max,
-                if window.is_maximized() { "restore" } else { "maximize" },
-                0,
-            ))
-            .child(control(WindowControlArea::Close, "close", 0xd13438))
+            .children(CAN_CLEAN.then(|| history.enabled(!busy).tip("History")))
+            .map(|bar| {
+                if Os::WINDOW_BUTTONS.is_some() {
+                    return bar.pr(px(12.));
+                }
+                bar.child(div().w(px(1.)).h(px(16.)).mx(px(7.)).bg(white(0.18)))
+                    .child(control(WindowControlArea::Min, "minimize", 0))
+                    .child(control(
+                        WindowControlArea::Max,
+                        if window.is_maximized() { "restore" } else { "maximize" },
+                        0,
+                    ))
+                    .child(control(WindowControlArea::Close, "close", 0xd13438))
+            })
     }
 
     /// What fills the window below the title bar.
@@ -745,8 +759,9 @@ impl Render for Sweep {
 
 fn main() {
     let _ = log::set_logger(&StderrLog).map(|_| log::set_max_level(log::LevelFilter::Warn));
-    ui::read_windows_settings();
+    ui::read_system_settings();
     Application::new().with_assets(ui::Icons).run(|cx: &mut App| {
+        Os::set_up(cx);
         // Before the window opens, so that it doesn't flash in a light theme.
         glassloom::gpui::set_app_appearance(Some(glassloom::gpui::WindowAppearance::Dark));
         if let Err(e) = cx.text_system().add_fonts(ui::fonts()) {
@@ -759,7 +774,7 @@ fn main() {
             titlebar: Some(TitlebarOptions {
                 title: Some("SDK Sweep".into()),
                 appears_transparent: true,
-                ..Default::default()
+                traffic_light_position: Os::WINDOW_BUTTONS,
             }),
             ..Default::default()
         };

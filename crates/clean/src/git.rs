@@ -3,6 +3,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
+use crate::platform::{Os, Platform};
 use crate::tools;
 
 /// Folders that tools create again, so losing them loses no work.
@@ -53,8 +54,6 @@ struct Git {
 impl Git {
     /// The output of a command, or `None` if Git refuses.
     fn ask(&self, repository: &Path, args: &[&str]) -> Option<String> {
-        use std::os::windows::process::CommandExt;
-        const NO_WINDOW: u32 = 0x0800_0000;
         let mut command = Command::new(&self.program);
         command
             .arg("-C")
@@ -66,12 +65,11 @@ impl Git {
             .env("GIT_TERMINAL_PROMPT", "0")
             // A damaged repository would otherwise get the answers of one around it.
             .env("GIT_CEILING_DIRECTORIES", repository.parent().unwrap_or(repository))
-            .stdin(Stdio::null())
-            .creation_flags(NO_WINDOW);
+            .stdin(Stdio::null());
         for name in ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR"] {
             command.env_remove(name);
         }
-        let out = command.output().ok()?;
+        let out = Os::hide_window(&mut command).output().ok()?;
         out.status.success().then(|| String::from_utf8_lossy(&out.stdout).into_owned())
     }
 
@@ -175,7 +173,7 @@ pub fn losses(project: &Path) -> Vec<String> {
     losses
 }
 
-#[cfg(test)]
+#[cfg(all(test, windows))]
 pub mod tests {
     use super::*;
 

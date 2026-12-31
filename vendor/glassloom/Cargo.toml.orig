@@ -1,0 +1,58 @@
+[package]
+name = "glassloom"
+version = "0.2.0"
+edition = "2024"
+license = "MIT"
+repository = "https://github.com/cloakyard/glassloom"
+homepage = "https://glassloom.cloakyard.com"
+documentation = "https://glassloom.cloakyard.com/docs/"
+description = "Liquid Glass buttons, sliders, toolbars and surfaces for native Rust apps built with GPUI"
+keywords = ["gpui", "gui", "liquid-glass", "widgets", "graphics"]
+categories = ["gui", "graphics"]
+publish = ["crates-io"]
+
+[features]
+windows-glass = ["gpui/windows-glass"]
+
+[dependencies]
+async-channel = "2.5"
+url = "2.5"
+image = { version = "0.25", default-features = false }
+read-fonts = "0.47"
+unicode-bidi = "0.3.18"
+unicode-linebreak = "0.1.5"
+unicode-segmentation = "1.14"
+
+[target.'cfg(any(target_os = "macos", target_os = "windows"))'.dependencies]
+gpui = { "features" = ["runtime_shaders"], "package" = "glassloom-gpui-desktop", "version" = "=0.2.0", "path" = "../glassloom-gpui-desktop" }
+raw-window-handle = "0.6"
+futures-channel = "0.3"
+
+[target.'cfg(target_os = "windows")'.dependencies]
+futures-lite = "2"
+windows = { version = "0.101", features = [
+    "ApplicationModel_DataTransfer",
+    "Foundation",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[build-dependencies]
+cc = "1"
+
+[target.'cfg(target_os = "windows")'.dev-dependencies]
+anyhow = "1"
+windows = { version = "0.101", features = [
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_Input_Ime",
+    "Win32_UI_WindowsAndMessaging",
+    "Win32_Graphics_Direct3D_Fxc",
+    "Win32_Graphics_Direct3D11",
+    "Win32_Graphics_Dxgi_Common",
+] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+zbus = { "version" = "6", "default-features" = false, "features" = ["default-rt", "service", "proxy"] }
+ashpd = { "version" = "0.14", "default-features" = false, "features" = ["async-io", "open_uri"] }
+gpui_modern = { package = "glassloom-gpui", version = "=0.2.0", path = "../gpui" }
+gpui_linux = { workspace = true, default-features = true }

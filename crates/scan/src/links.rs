@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::report::Item;
 use crate::walk::{Progress, is_within};
-use crate::win;
+use crate::platform::{Os, Platform};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Space {
@@ -46,7 +46,7 @@ pub fn may_share(name: &str, folder: &Path) -> bool {
     match name {
         "Rust build output (target)" | "Python virtual env" | "uv cache" | "pnpm store"
         | "Bun cache" | "Conda / Miniconda" | "Conda environment" | "Conda package cache" => true,
-        "node_modules" => [".pnpm", ".bun"].iter().any(|n| win::exists(&folder.join(n))),
+        "node_modules" => [".pnpm", ".bun"].iter().any(|n| Os::exists(&folder.join(n))),
         _ => false,
     }
 }
@@ -65,7 +65,7 @@ fn look(folder: &Path, skip: &[PathBuf], progress: &Progress) -> Option<(Space, 
         if progress.is_cancelled() {
             return None;
         }
-        let _ = win::list(&dir, |entry| {
+        let _ = Os::list(&dir, |entry| {
             if entry.is_link {
                 return;
             }
@@ -76,7 +76,7 @@ fn look(folder: &Path, skip: &[PathBuf], progress: &Progress) -> Option<(Space, 
                 }
                 return;
             }
-            match win::names_of(&path).filter(|n| entry.size > 0 && n.1 > 1) {
+            match Os::names_of(&path).filter(|n| entry.size > 0 && n.1 > 1) {
                 None => {
                     space.bytes += entry.size;
                     space.freed += entry.size;

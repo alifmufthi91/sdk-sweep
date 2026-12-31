@@ -2,7 +2,9 @@
 > `src/platform/windows/util.rs` (exported in `src/platform.rs`) lets the app choose a
 > light or dark look of its own, and `edge_light`, `bloom` and `inner_glow` in `src/color.rs`
 > (drawn by `light_color` in `src/platform/windows/shaders.hlsl`) draw light inside a rounded
-> shape. Nothing else differs from the published crate.
+> shape. The same for macOS: `set_app_appearance` in `src/platform/mac/window_appearance.rs`,
+> `light_color` in `src/platform/mac/shaders.metal`, and `start_window_move` in
+> `src/platform/mac/window.rs`. Nothing else differs from the published crate.
 
 # Glassloom renderer
 

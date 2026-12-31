@@ -7,9 +7,10 @@ use glassloom::gpui::{
     AnyElement, App, Context, Div, SharedString, UniformListScrollHandle, Window, div, prelude::*, px, relative, rgb,
     uniform_list,
 };
-use sweep_clean::{Keeps, Status};
+use sweep_clean::{CAN_CLEAN, CAN_UNINSTALL, Keeps, Status};
 use sweep_scan::{Item, size_label};
 
+use crate::platform::{Os, Platform};
 use crate::cleaning::{items, shares};
 use crate::data::{self, Change, Group, Grouping};
 use crate::projects::idle;
@@ -196,7 +197,7 @@ impl Sweep {
             )
             .children(picks_drive)
             .children(self.choose_idle(cx).filter(|_| self.grouping == Grouping::Project))
-            .child(button("goal", Kind::Glass, "Free up space…", goal).enabled(ready && able))
+            .children(CAN_CLEAN.then(|| button("goal", Kind::Glass, "Free up space…", goal).enabled(ready && able)))
     }
 
     /// Something about the scan, and whether it is a problem.
@@ -470,6 +471,10 @@ impl Sweep {
             _ if kept => icon("keep", 20., mute()).into_any_element(),
             Status::Uninstall => icon("out", 20., mute()).into_any_element(),
             Status::Protected => icon("lock", 20., mute()).into_any_element(),
+            _ if !CAN_CLEAN => {
+                let color = rgb(data::status_color(status));
+                div().flex_none().w(px(20.)).flex().justify_center().child(dot(color)).into_any_element()
+            }
             _ => {
                 let (view, path) = (cx.weak_entity(), item.path.clone());
                 let chosen = self.chosen.contains(&item.path);
@@ -545,7 +550,7 @@ impl Sweep {
                     .child(fact("Last activity", self.note(group), 150.))
                     .child(fact("Project folder", ui::breakable(&project.display().to_string()), 150.)),
             )
-            .child(div().flex().child(self.project_button(project.to_path_buf(), cx)))
+            .children(CAN_CLEAN.then(|| div().flex().child(self.project_button(project.to_path_buf(), cx))))
             .into_any_element()
     }
 
@@ -584,7 +589,7 @@ impl Sweep {
             .child(div().flex_none().pr(px(8.)).child(tight(&size_label(item.bytes), 26., LIGHT, -0.02)));
 
         let mut facts = vec![("Location", ui::breakable(&item.path.display().to_string()))];
-        if status.can_clean() {
+        if CAN_CLEAN && status.can_clean() {
             facts.push(("When cleaned", self.outlook(item).0.into()));
         }
         match self.changes.as_ref().and_then(|c| c.of(item)) {
@@ -626,14 +631,14 @@ impl Sweep {
         let mut buttons = Vec::new();
         let chosen = self.chosen.contains(&item.path);
         if self.keeps.is_ok() {
-            if status == Status::Uninstall {
+            if CAN_UNINSTALL && status == Status::Uninstall {
                 let (view, path) = (cx.weak_entity(), item.path.clone());
                 let label = if item.name == "Chocolatey packages" { "Show apps…" } else { "Uninstall…" };
                 let ask = move |_: &mut Window, cx: &mut App| {
                     let _ = view.update(cx, |this, cx| this.ask_uninstall(path.clone(), cx));
                 };
                 buttons.push(button("uninstall", Kind::Main, label, ask).enabled(self.running.is_none()));
-            } else if status.can_clean() {
+            } else if CAN_CLEAN && status.can_clean() {
                 let (view, path) = (cx.weak_entity(), item.path.clone());
                 let (kind, label) =
                     if chosen { (Kind::Quiet, "Don't clean") } else { (Kind::Main, "Choose to clean") };
@@ -651,7 +656,7 @@ impl Sweep {
             }
         }
         let path = item.path.clone();
-        buttons.push(button("show", Kind::Quiet, "Show in Explorer", move |_, cx| cx.reveal_path(&path)));
+        buttons.push(button("show", Kind::Quiet, Os::SHOW_LABEL, move |_, cx| cx.reveal_path(&path)));
 
         let project = data::project(item);
         let content = div()
@@ -687,7 +692,7 @@ impl Sweep {
                     .children(facts.into_iter().map(|(name, text)| fact(name, text, 130.))),
             )
             .child(div().mt(px(2.)).flex().flex_wrap().gap(px(8.)).children(buttons))
-            .children(project.map(|p| div().flex().child(self.project_button(p, cx))));
+            .children(project.filter(|_| CAN_CLEAN).map(|p| div().flex().child(self.project_button(p, cx))));
         vec![head.into_any_element(), scroller("item", &self.scrolls.details, content).into_any_element()]
     }
 

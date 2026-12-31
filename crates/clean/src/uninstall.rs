@@ -12,7 +12,7 @@ use crate::keep::Keeps;
 use crate::review::{Limits, out_of_bounds};
 use crate::status::{Status, status};
 use crate::tools;
-use crate::win;
+use crate::platform::{Os, Platform};
 
 const BUILD_TOOLS: &str = "Rust, Python packages and other tools may need it to build programs.";
 
@@ -50,8 +50,8 @@ impl Installed {
             Some(line.trim_start_matches([' ', '=']).trim().trim_matches('"').to_string())
         });
         Self {
-            programs: win::programs(),
-            pythons: win::pythons(),
+            programs: Os::programs(),
+            pythons: Os::pythons(),
             nvm: folder("NVM_HOME"),
             node: folder("NVM_SYMLINK").and_then(|link| std::fs::read_link(link).ok()),
             default_toolchain,
@@ -251,6 +251,9 @@ pub fn uninstallers(
     if let Some(why) = out_of_bounds(item, limits) {
         return Err(why);
     }
+    if !crate::CAN_UNINSTALL {
+        return Err(crate::NO_UNINSTALLING.into());
+    }
     if status(item).0 != Status::Uninstall {
         return Err("This is not installed software.".into());
     }
@@ -374,6 +377,9 @@ pub fn uninstall(
     limits: &Limits,
     history: &Path,
 ) -> std::io::Result<Outcome> {
+    if !crate::CAN_UNINSTALL {
+        return Err(std::io::Error::new(std::io::ErrorKind::Unsupported, crate::NO_UNINSTALLING));
+    }
     let mut log = Log::open(history)?;
     let skipped = |why: String| Outcome::Skipped { why };
     // An app in Chocolatey's list is logged as itself, not as the whole list.
@@ -433,19 +439,18 @@ fn nothing_happened(chosen: &Uninstaller) -> String {
 }
 
 fn run_silent(chosen: &Uninstaller) -> Result<(), String> {
-    use std::os::windows::process::CommandExt;
-    const NO_WINDOW: u32 = 0x0800_0000;
     // nvm refuses to run, with a message of its own, if something reads what it prints. It
     // takes the null device for a terminal. What it prints is lost, but it hardly says why
     // anything failed anyway.
     let unread = is_nvm(&chosen.program);
     // The arguments were checked to be plain words.
-    let out = Command::new(&chosen.program)
+    let mut command = Command::new(&chosen.program);
+    command
         .args(chosen.args.split(' '))
         .stdout(if unread { std::process::Stdio::null() } else { std::process::Stdio::piped() })
         .stdin(std::process::Stdio::null())
-        .current_dir(std::env::temp_dir())
-        .creation_flags(NO_WINDOW)
+        .current_dir(std::env::temp_dir());
+    let out = Os::hide_window(&mut command)
         .output()
         .map_err(|e| format!("It could not start: {e}"))?;
     if out.status.success() {
@@ -458,11 +463,11 @@ fn run_silent(chosen: &Uninstaller) -> Result<(), String> {
 
 /// Starts it the way Windows does, including the question for administrator rights.
 fn run_visible(chosen: &Uninstaller, admin: bool) -> Result<(), String> {
-    win::start_and_wait(&chosen.program, &chosen.args, admin)
+    Os::start_and_wait(&chosen.program, &chosen.args, admin)
         .map_err(|e| format!("The uninstaller did not start: {e}"))
 }
 
-#[cfg(test)]
+#[cfg(all(test, windows))]
 mod tests {
     use super::*;
     use sweep_scan::Category;

@@ -1,4 +1,6 @@
-//! Runs real scans over small made-up folders.
+//! Runs real scans over small made-up folders. They look like those on Windows, see `macos.rs`
+//! for the others.
+#![cfg(windows)]
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;

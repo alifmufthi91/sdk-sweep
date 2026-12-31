@@ -3,9 +3,11 @@ use std::fmt;
 
 use serde::Deserialize;
 
+use crate::platform::{Os, Platform};
 use crate::report::Category;
 
-const BUILT_IN: &str = include_str!("../signatures.json");
+/// What stands between folders in a path. Rules are always written with `/`.
+pub(crate) const SEPARATOR: char = std::path::MAIN_SEPARATOR;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -80,7 +82,7 @@ impl std::error::Error for RulesError {}
 impl Rules {
     /// The rules shipped with the app.
     pub fn built_in() -> Self {
-        Self::parse(BUILT_IN).expect("the shipped rules are checked by a test")
+        Self::parse(Os::RULES).expect("the shipped rules are checked by a test")
     }
 
     /// The names items can have.
@@ -100,7 +102,7 @@ impl Rules {
             patterns: Vec::new(),
         };
         let slashes = |v: Vec<String>| -> Vec<String> {
-            v.into_iter().map(|s| s.replace('/', "\\")).collect()
+            v.into_iter().map(|s| s.replace('/', std::path::MAIN_SEPARATOR_STR)).collect()
         };
         for r in raw {
             let id = rules.list.len();
@@ -108,7 +110,7 @@ impl Rules {
             let matches = match (r.all.is_empty(), &r.path, &r.file) {
                 (false, None, None) => {
                     let all = slashes(r.all);
-                    let first = all[0].split('\\').next().unwrap_or_default().to_lowercase();
+                    let first = all[0].split(SEPARATOR).next().unwrap_or_default().to_lowercase();
                     if all.iter().any(String::is_empty) {
                         return Err(unclear());
                     }
@@ -116,8 +118,8 @@ impl Rules {
                     Match::Contents { all, any: slashes(r.any), none: slashes(r.none) }
                 }
                 (true, Some(path), None) if !path.is_empty() => {
-                    let path = path.replace('/', "\\").to_lowercase();
-                    let last = path.rsplit('\\').next().unwrap_or_default().to_string();
+                    let path = path.replace('/', std::path::MAIN_SEPARATOR_STR).to_lowercase();
+                    let last = path.rsplit(SEPARATOR).next().unwrap_or_default().to_string();
                     rules.by_folder.entry(last).or_default().push(id);
                     Match::PathEnd(path)
                 }

@@ -11,22 +11,33 @@ serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
 sweep-clean = { path = "crates/clean" }
 sweep-scan = { path = "crates/scan" }
+
+[target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.101.0", features = [
     "Win32_Storage_FileSystem",
     "Win32_System_Registry",
     "Win32_UI_WindowsAndMessaging",
 ] }
 
+[target.'cfg(target_os = "macos")'.dependencies]
+libc = "0.2"
+objc = "0.2"
+
 [build-dependencies]
 winresource = { version = "0.1.34", default-features = false }
 
-# The published crate plus one function, see its README.
+# The published crates with small changes, see their READMEs.
 [patch.crates-io]
+glassloom = { path = "vendor/glassloom" }
 glassloom-gpui-desktop = { path = "vendor/glassloom-gpui-desktop" }
 
 [workspace]
 members = ["crates/clean", "crates/scan"]
 exclude = ["vendor"]
+
+# The macros of `objc` ask for a feature that doesn't exist.
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(feature, values("cargo-clippy"))'] }
 
 [profile.dev]
 debug = 0

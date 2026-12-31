@@ -7,6 +7,7 @@ use std::{fs, io};
 use serde::{Deserialize, Serialize};
 use sweep_scan::Report;
 
+use crate::platform::{Os, Platform};
 use crate::projects::Worked;
 
 const FORMAT: u32 = 3;
@@ -19,24 +20,9 @@ pub struct Saved {
     pub worked: Worked,
 }
 
-/// `%LOCALAPPDATA%\Sweep`, unless SWEEP_DATA names another folder.
+/// Where everything is kept, unless SWEEP_DATA names another folder.
 pub fn folder() -> Option<PathBuf> {
-    std::env::var_os("SWEEP_DATA").map(PathBuf::from).or_else(|| {
-        std::env::var_os("LOCALAPPDATA").map(|dir| Path::new(&dir).join("Sweep"))
-    })
-}
-
-/// Free and total bytes of the drive a folder is on.
-pub fn space(folder: &Path) -> Option<(u64, u64)> {
-    use std::os::windows::ffi::OsStrExt;
-    use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
-    let path: Vec<u16> = folder.as_os_str().encode_wide().chain([0]).collect();
-    let (mut free, mut total) = (0u64, 0u64);
-    // SAFETY: `path` ends in 0, and one number is written to each address given.
-    let read = unsafe {
-        GetDiskFreeSpaceExW(path.as_ptr(), std::ptr::null_mut(), &mut total, &mut free)
-    };
-    (read != 0 && total > 0).then_some((free, total))
+    std::env::var_os("SWEEP_DATA").map(PathBuf::from).or_else(Os::data_folder)
 }
 
 /// `None` if there is no saved scan or it can't be used. A new scan replaces it then.

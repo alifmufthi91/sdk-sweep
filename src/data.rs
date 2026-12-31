@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 use sweep_clean::{HOLDS_PROJECTS, Keeps, Status, WHOLE_PROJECT};
 use sweep_scan::{Category, Item, Report, is_within, size_label};
 
+use crate::platform::{Os, Platform};
 use crate::projects::{Worked, idle};
 
 const RUST_OUTPUT: &str = "Rust build output (target)";
@@ -63,19 +64,23 @@ pub fn set_projects(folders: Vec<PathBuf>, guess: bool) {
 /// The top folder of the project an item belongs to. Only for project dependencies.
 pub fn project(item: &Item) -> Option<PathBuf> {
     let places = PLACES.read().unwrap_or_else(|e| e.into_inner());
-    project_in(item, &places.0, places.1)
+    project_in(item, &places.0, places.1, Os::home().as_deref())
 }
 
-fn project_in(item: &Item, folders: &[PathBuf], guess: bool) -> Option<PathBuf> {
+/// Never the user's whole folder or anything around it, which hold far more than one project.
+fn project_in(item: &Item, folders: &[PathBuf], guess: bool, home: Option<&Path>) -> Option<PathBuf> {
     if item.category != Category::ProjectDependencies {
         return None;
     }
+    let too_wide = |folder: &Path| home.is_some_and(|home| is_within(home, folder));
     let parent = item.path.parent()?;
     let around = folders.iter().filter(|f| is_within(parent, f));
     if let Some(holder) = around.max_by_key(|f| f.components().count()) {
         let depth = holder.components().count() + 1;
         // Something directly in the folder belongs to none of the projects in it.
-        return (parent.components().count() >= depth).then(|| parent.components().take(depth).collect());
+        return (parent.components().count() >= depth)
+            .then(|| parent.components().take(depth).collect())
+            .filter(|found: &PathBuf| !too_wide(found));
     }
     if !guess {
         return None;
@@ -89,10 +94,10 @@ fn project_in(item: &Item, folders: &[PathBuf], guess: bool) -> Option<PathBuf> 
     });
     let found = holder
         .and_then(|i| above.get(i + 1))
-        .or_else(|| above.iter().find(|p| p.join(".git").exists()))
+        .or_else(|| above.iter().find(|p| !too_wide(p) && p.join(".git").exists()))
         .copied()
         .unwrap_or(parent);
-    Some(found.to_path_buf())
+    (!too_wide(found)).then(|| found.to_path_buf())
 }
 
 /// A headline and a detail line for one item.
@@ -164,14 +169,15 @@ struct Place {
 pub fn folder_name(folder: &Path) -> String {
     match folder.file_name() {
         Some(name) => name.to_string_lossy().into_owned(),
-        None => folder.display().to_string().trim_end_matches('\\').to_string(),
+        None => Os::ROOT_NAME
+            .map_or_else(|| folder.display().to_string().trim_end_matches('\\').to_string(), String::from),
     }
 }
 
 /// The folder an item is in, one step below the drive. Nearly everything is somewhere in the
 /// user's folder, so that is looked into as well.
 fn top_folder(path: &Path, root: &Path) -> PathBuf {
-    let home = std::env::var_os("USERPROFILE").map(PathBuf::from);
+    let home = Os::home();
     let home = home.filter(|h| is_within(h, root) && is_within(path, h) && !is_within(h, path));
     let base = home.as_deref().unwrap_or(root);
     let depth = base.components().count() + 1;
@@ -186,11 +192,13 @@ fn place(item: &Item, grouping: Grouping, roots: &[PathBuf], about: &About) -> O
             Place { key: name.clone(), name, color: Some(category_color(item.category)), folder: None }
         }
         Grouping::Drive => {
-            let root = roots.iter().find(|r| is_within(&item.path, r));
+            // On macOS all other drives are below the main one, so the closest one counts.
+            let around = roots.iter().filter(|r| is_within(&item.path, r));
+            let root = around.max_by_key(|r| r.as_os_str().len());
             let root = root.map_or_else(|| item.path.ancestors().last().unwrap(), |r| r.as_path());
             let folder = match about.drive {
                 None if roots.len() > 1 => root.to_path_buf(),
-                Some(drive) if !is_within(root, drive) => return None,
+                Some(drive) if !(is_within(root, drive) && is_within(drive, root)) => return None,
                 _ => top_folder(&item.path, root),
             };
             let key = folder.to_string_lossy().to_lowercase();
@@ -389,18 +397,18 @@ impl Changes {
         self.items.get(&item.path).copied()
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, windows))]
     pub fn new_items(&self) -> usize {
         self.items.values().filter(|c| **c == Change::New).count()
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, windows))]
     pub fn resized(&self) -> usize {
         self.items.len() - self.new_items()
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, windows))]
 mod tests {
     use super::*;
     use std::time::Duration;
@@ -495,7 +503,7 @@ mod tests {
     fn projects_are_where_the_user_says() {
         let at = |path: &str| item("node_modules", Category::ProjectDependencies, 1, path);
         let own = [PathBuf::from(r"D:\Work"), r"D:\Work\clients".into()];
-        let find = |path: &str, guess| project_in(&at(path), &own, guess);
+        let find = |path: &str, guess| project_in(&at(path), &own, guess, None);
         assert_eq!(find(r"D:\work\shop\web\node_modules", false), Some(r"D:\work\shop".into()));
         assert_eq!(find(r"D:\Work\clients\a\node_modules", true), Some(r"D:\Work\clients\a".into()));
         assert_eq!(find(r"D:\Work\node_modules", true), None);
@@ -562,5 +570,69 @@ mod tests {
         let text = shared_with(&r, &r.items[0]);
         assert_eq!(text, ["Shares 5 MB with pip cache. Remove all of them to free it."]);
         assert!(shared_with(&r, &r.items[1]).is_empty());
+    }
+}
+
+#[cfg(all(test, not(windows)))]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    fn item(name: &str, category: Category, path: &str) -> Item {
+        Item { name: name.into(), version: String::new(), category, bytes: 10, freed: 10, inside: None, path: path.into() }
+    }
+
+    #[test]
+    fn projects_are_found_by_the_folder_around_them() {
+        let deps = item("node_modules", Category::ProjectDependencies, "/Users/me/Projects/shop/web/node_modules");
+        assert_eq!(project_in(&deps, &[], true, None), Some("/Users/me/Projects/shop".into()));
+        assert_eq!(project_in(&deps, &["/Users/me/projects/shop".into()], false, None), Some("/Users/me/Projects/shop/web".into()));
+    }
+
+    #[test]
+    fn the_home_folder_is_not_a_project() {
+        // With a repository in it, as people have who keep their settings in git.
+        let home = std::env::temp_dir().join(format!("sweep-home-{}", std::process::id()));
+        std::fs::create_dir_all(home.join(".git")).unwrap();
+        let find = |path: &str, folders: &[PathBuf]| {
+            let deps = item("Python virtual env", Category::ProjectDependencies, home.join(path).to_str().unwrap());
+            project_in(&deps, folders, true, Some(&home))
+        };
+        let around = [home.parent().unwrap().to_path_buf()];
+        let found = [find("venv", &[]), find("venv", &around), find("shop/venv", &[])];
+        std::fs::remove_dir_all(&home).unwrap();
+        assert_eq!(found[0], None);
+        assert_eq!(found[1], None);
+        assert_eq!(found[2], Some(home.join("shop")));
+        // Around the home folder.
+        let deps = item("node_modules", Category::ProjectDependencies, "/node_modules");
+        assert_eq!(project_in(&deps, &[], true, Some(&home)), None);
+    }
+
+    #[test]
+    fn other_drives_are_not_counted_as_the_main_one() {
+        let report = Report {
+            items: vec![
+                item("uv cache", Category::PackageCache, "/Volumes/Work/.cache/uv"),
+                item("npm cache", Category::PackageCache, "/opt/me/.npm"),
+            ],
+            roots: vec!["/".into(), "/Volumes/Work".into()],
+            folders: 0,
+            files: 0,
+            unreadable: 0,
+            unread: Vec::new(),
+            took: Duration::ZERO,
+            shared: Vec::new(),
+        };
+        let (changes, keeps, worked) = (Changes::default(), Keeps::default(), Worked::new());
+        let of = |drive| {
+            let about = About { changes: &changes, keeps: &keeps, worked: &worked, drive };
+            let groups = groups(&report, &about, Grouping::Drive, "");
+            let mut names: Vec<(String, usize)> = groups.into_iter().map(|g| (g.name, g.items.len())).collect();
+            names.sort();
+            names
+        };
+        assert_eq!(of(None), [("This Mac".to_string(), 1), ("Work".to_string(), 1)]);
+        assert_eq!(of(Some(Path::new("/"))), [("opt".to_string(), 1)]);
     }
 }

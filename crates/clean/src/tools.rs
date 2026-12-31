@@ -1,11 +1,11 @@
 //! Cleaning commands of the tools themselves. Each is pointed at one folder and
 //! only listed here if it was tried on a dummy one.
-use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use sweep_scan::{Item, is_within};
 
+use crate::platform::{Os, Platform};
 use crate::status::RUST_OUTPUT;
 
 #[derive(Clone, Debug)]
@@ -22,7 +22,10 @@ pub(crate) fn find(name: &str, avoid: &Path) -> Option<PathBuf> {
     let path = std::env::var_os("PATH")?;
     std::env::split_paths(&path)
         .filter(|dir| dir.is_absolute() && !is_within(dir, avoid))
-        .flat_map(|dir| ["exe", "cmd", "bat"].map(|x| dir.join(format!("{name}.{x}"))))
+        .flat_map(|dir| match cfg!(windows) {
+            true => ["exe", "cmd", "bat"].map(|x| dir.join(format!("{name}.{x}"))).to_vec(),
+            false => vec![dir.join(name)],
+        })
         .find(|file| file.is_file())
 }
 
@@ -89,7 +92,6 @@ pub fn command(item: &Item) -> Option<Tool> {
 
 impl Tool {
     pub fn run(&self) -> Result<(), String> {
-        const NO_WINDOW: u32 = 0x0800_0000;
         let mut command = Command::new(&self.program);
         command.args(&self.args).current_dir(&self.folder).stdin(Stdio::null());
         // Left over if Sweep itself was started by cargo.
@@ -99,8 +101,7 @@ impl Tool {
         for (name, value) in &self.env {
             command.env(name, value);
         }
-        let out = command
-            .creation_flags(NO_WINDOW)
+        let out = Os::hide_window(&mut command)
             .output()
             .map_err(|e| format!("{} could not start: {e}", self.label))?;
         if out.status.success() {

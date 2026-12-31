@@ -2,7 +2,7 @@
 //! alternatives separated by `|`, each `kind:argument`.
 use std::path::Path;
 
-use crate::win;
+use crate::platform::{Os, Platform};
 
 pub fn detect(spec: &str, path: &Path) -> String {
     spec.split('|').find_map(|s| one(s, path)).unwrap_or_default()
@@ -10,13 +10,14 @@ pub fn detect(spec: &str, path: &Path) -> String {
 
 fn one(spec: &str, path: &Path) -> Option<String> {
     let (kind, arg) = spec.split_once(':').unwrap_or((spec, ""));
-    let target = if arg.is_empty() { path.into() } else { path.join(arg.replace('/', "\\")) };
+    let target = if arg.is_empty() { path.into() } else { path.join(arg.replace('/', std::path::MAIN_SEPARATOR_STR)) };
     let text = match kind {
         "dirname" => path.file_name()?.to_string_lossy().into_owned(),
-        "exe" => win::product_version(&target)?,
+        // A program on Windows, a `.plist` file on macOS.
+        "exe" | "plist" => Os::product_version(&target)?,
         "dirs" => {
             let mut names = Vec::new();
-            let _ = win::list(&target, |e| {
+            let _ = Os::list(&target, |e| {
                 let name = e.name.to_string_lossy();
                 if e.is_dir && name.contains(|c: char| c.is_ascii_digit()) {
                     names.push(name.into_owned());

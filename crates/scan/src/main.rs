@@ -10,7 +10,7 @@ Finds SDKs, caches and project dependencies. Changes nothing.
 sweep-scan [options] [folder...]     no folder means every fixed drive
   --json FILE         save the full result (replaces FILE)
   --rules FILE        use these rules instead of the built-in ones
-  --include-windows   also scan the Windows folder";
+  --include-windows   also scan the folders of the system itself";
 
 fn run() -> Result<(), String> {
     let mut options = Options::default();

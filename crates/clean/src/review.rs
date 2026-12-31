@@ -17,7 +17,7 @@ use crate::project::project_refusal;
 use crate::status::{RUST_OUTPUT, confirmed, own_files, status};
 use crate::tools::{self, Tool};
 use crate::uninstall::Installed;
-use crate::win;
+use crate::platform::{Id, Os, Platform};
 
 /// What a cleaning may touch.
 #[derive(Clone, Debug, Default)]
@@ -72,7 +72,7 @@ pub(crate) enum Kind {
 #[derive(Clone, Debug)]
 pub(crate) struct Seen {
     pub facts: Facts,
-    pub id: win::Id,
+    pub id: Id,
     /// Its size with every file counted once. `facts.bytes` counts each name.
     pub bytes: u64,
     /// What removing it gives back.
@@ -154,6 +154,9 @@ pub(crate) fn off_limits(path: &Path) -> Option<&'static str> {
     if system.iter().filter_map(|n| folder(n)).any(|f| is_within(path, &f)) {
         return Some("It is in a folder that belongs to Windows or to installed programs.");
     }
+    if let Some(why) = Os::off_limits(path) {
+        return Some(why);
+    }
     let personal = ["USERPROFILE", "APPDATA", "LOCALAPPDATA", "TEMP", "PUBLIC", "OneDrive"];
     if personal.iter().filter_map(|n| folder(n)).any(|f| is_within(&f, path)) {
         return Some("It holds your personal folders.");
@@ -182,6 +185,9 @@ pub fn refusal(item: &Item, limits: &Limits) -> Option<String> {
 
 /// What the user ruled out.
 pub(crate) fn out_of_bounds(item: &Item, limits: &Limits) -> Option<String> {
+    if !crate::CAN_CLEAN {
+        return Some(crate::NOT_HERE.into());
+    }
     if limits.keeps.protects(&item.path) {
         return Some("You marked it, or something in it, as Keep.".into());
     }
@@ -228,7 +234,10 @@ pub(crate) fn examine(
     if !direct {
         return Some(Err("Its path leads through a link.".into()));
     }
-    let (Ok(entries), Ok(id)) = (facts::entries(&item.path), win::id(&item.path)) else {
+    if sweep_scan::cloud_only(&info) || Os::is_synced(&item.path) {
+        return Some(Err("It is synced with a cloud service, so it would go on your other devices too.".into()));
+    }
+    let (Ok(entries), Ok(id)) = (facts::entries(&item.path), Os::id(&item.path)) else {
         return Some(Err("It can't be opened.".into()));
     };
     let own = own_files(item, &entries);
@@ -244,6 +253,9 @@ pub(crate) fn examine(
     if let Some(image) = &facts.disk_image {
         let name = image.file_name().unwrap_or_default().to_string_lossy().into_owned();
         return Some(Err(format!("It holds a virtual disk: {name}")));
+    }
+    if facts.online > 0 && Os::ONLY_BIN {
+        return Some(Err("Some of it is only in the cloud, and would be removed there too.".into()));
     }
     if facts.unreadable > 0 {
         return Some(Err("Parts of it can't be read, so it can't be checked.".into()));
@@ -275,7 +287,7 @@ pub(crate) fn review_with(
     kind: Kind,
 ) -> Option<Review> {
     let rules = Rules::built_in();
-    let programs = win::running_programs();
+    let programs = Os::running_programs();
     let mut space: HashMap<PathBuf, u64> = HashMap::new();
     let mut entries: Vec<Entry> = Vec::new();
     for item in items {
@@ -328,12 +340,12 @@ pub(crate) fn review_with(
                     entry.warnings.push("Has files that are only online, and deletes them there".into());
                 }
                 let to_bin = limits.caches_to_bin && item.category == Category::PackageCache;
-                entry.method = if kind == Kind::Cleanable && !to_bin && confirmed(item, &names) {
+                entry.method = if kind == Kind::Cleanable && !Os::ONLY_BIN && !to_bin && confirmed(item, &names) {
                     tools::command(item).map_or(Method::Delete, Method::Command)
                 } else {
-                    let drive = win::drive_of(&item.path).unwrap_or_default();
+                    let drive = Os::drive_of(&item.path).unwrap_or_default();
                     let left =
-                        space.entry(drive.clone()).or_insert_with(|| win::bin_space(&drive));
+                        space.entry(drive.clone()).or_insert_with(|| Os::bin_space(&drive));
                     if facts.bytes < *left {
                         *left -= facts.bytes;
                         Method::Recycle
@@ -364,7 +376,7 @@ pub(crate) fn review_with(
     Some(Review { entries, shared, losses_accepted: false })
 }
 
-#[cfg(test)]
+#[cfg(all(test, windows))]
 mod tests {
     use super::*;
 

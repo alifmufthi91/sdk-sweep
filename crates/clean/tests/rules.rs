@@ -1,4 +1,5 @@
 //! Tries to break every safety rule, on made-up folders only.
+#![cfg(windows)]
 use std::fs::{self, File};
 use std::os::windows::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
@@ -157,7 +158,7 @@ fn packages_go_to_the_recycle_bin_complete() {
     let r = d.review();
     assert!(matches!(r.entries()[0].method(), Method::Recycle), "{r:?}");
     let done = d.clean(r);
-    let Outcome::Recycled { bytes, place } = &done[0].1 else { panic!("{done:?}") };
+    let Outcome::Recycled { bytes, place, .. } = &done[0].1 else { panic!("{done:?}") };
     assert_eq!(*bytes, 2 * MB as u64);
     assert!(!d.path("app/node_modules").exists());
     assert_eq!(fs::metadata(place.join(r"a\index.js")).unwrap().len(), 2 * MB as u64);
@@ -603,7 +604,7 @@ fn restoring_never_replaces_or_mixes_up_anything() {
     let other = Past { path: d.path("elsewhere"), ..past.clone() };
     refused(&other, &d.limits, "something else");
     // A log pointing at an ordinary folder must not move that.
-    let outcome = Some(Outcome::Recycled { bytes: 1, place: d.path("precious") });
+    let outcome = Some(Outcome::Recycled { bytes: 1, place: d.path("precious"), id: None });
     refused(&Past { outcome, ..other }, &d.limits, "no longer");
     let outside = Limits { only: vec![d.path("precious")], ..Default::default() };
     refused(&past, &outside, "outside");

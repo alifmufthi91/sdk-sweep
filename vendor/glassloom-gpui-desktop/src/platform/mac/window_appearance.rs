@@ -1,10 +1,10 @@
 use crate::WindowAppearance;
 use cocoa::{
     appkit::{NSAppearanceNameVibrantDark, NSAppearanceNameVibrantLight},
-    base::id,
+    base::{id, nil},
     foundation::NSString,
 };
-use objc::{msg_send, sel, sel_impl};
+use objc::{class, msg_send, sel, sel_impl};
 use std::ffi::CStr;
 
 impl WindowAppearance {
@@ -27,6 +27,25 @@ impl WindowAppearance {
                 Self::Light
             }
         }
+    }
+}
+
+/// Added for Sweep. Uses this appearance for all windows of the app instead of the one chosen in
+/// System Settings. `None` follows the system again. Call it from the main thread.
+pub fn set_app_appearance(appearance: Option<WindowAppearance>) {
+    unsafe {
+        let look: id = match appearance {
+            None => nil,
+            Some(appearance) => {
+                let name = match appearance {
+                    WindowAppearance::Light | WindowAppearance::VibrantLight => NSAppearanceNameAqua,
+                    WindowAppearance::Dark | WindowAppearance::VibrantDark => NSAppearanceNameDarkAqua,
+                };
+                msg_send![class!(NSAppearance), appearanceNamed: name]
+            }
+        };
+        let app: id = msg_send![class!(NSApplication), sharedApplication];
+        let _: () = msg_send![app, setAppearance: look];
     }
 }
 

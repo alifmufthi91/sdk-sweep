@@ -1,0 +1,34 @@
+fn main() {
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("linux") {
+        println!("cargo:rustc-cfg=gpui_accesskit");
+    }
+    println!("cargo:rustc-check-cfg=cfg(gpui_accesskit)");
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
+        println!("cargo:rerun-if-changed=src/outline_access.m");
+        println!("cargo:rerun-if-changed=src/focus_access.h");
+        println!("cargo:rerun-if-changed=src/button_access.m");
+        println!("cargo:rerun-if-changed=src/picker_access.m");
+        println!("cargo:rerun-if-changed=src/extra/mac.m");
+        println!("cargo:rerun-if-changed=src/share/mac.m");
+        println!("cargo:rerun-if-changed=src/editor/mac.m");
+        println!("cargo:rerun-if-changed=src/frame.m");
+        println!("cargo:rerun-if-changed=src/indicators.m");
+        println!("cargo:rerun-if-changed=src/slider_access.m");
+        println!("cargo:rerun-if-changed=src/toolbar_titlebar.m");
+        cc::Build::new()
+            .file("src/slider_access.m")
+            .file("src/toolbar_titlebar.m")
+            .file("src/frame.m")
+            .file("src/indicators.m")
+            .file("src/outline_access.m")
+            .file("src/button_access.m")
+            .file("src/picker_access.m")
+            .file("src/extra/mac.m")
+            .file("src/share/mac.m")
+            .file("src/editor/mac.m")
+            .flag("-fobjc-arc")
+            .compile("glass_button_access");
+        println!("cargo:rustc-link-lib=framework=AppKit");
+        println!("cargo:rustc-link-lib=framework=QuartzCore");
+    }
+}

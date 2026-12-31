@@ -6,6 +6,7 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 
 use crate::links::{Shared, together};
+use crate::platform::{Os, Platform};
 use crate::rules::Rules;
 use crate::version;
 use crate::walk::{Hit, Progress, Unread};
@@ -225,8 +226,6 @@ fn place(category: Category, path: &Path) -> Category {
         "libreoffice",
         "windowsapps",
     ];
-    const INSTALL_FOLDERS: [&str; 4] =
-        ["program files", "program files (x86)", "programdata", "appdata"];
     let names: Vec<String> = path
         .components()
         .filter_map(|c| match c {
@@ -238,8 +237,9 @@ fn place(category: Category, path: &Path) -> Category {
     let in_app = names.iter().any(|n| {
         APP_FOLDERS.contains(&n.as_str()) || n.contains("launcher")
     });
-    let installed = parents.iter().any(|n| INSTALL_FOLDERS.contains(&n.as_str()));
-    if parents.iter().any(|n| n == "temp" || n == "tmp") {
+    let installed = parents.iter().any(|n| Os::INSTALL_FOLDERS.contains(&n.as_str()));
+    let in_app = in_app || Os::in_app(parents);
+    if Os::is_temporary(parents) || parents.iter().any(|n| n == "temp" || n == "tmp") {
         Category::Temporary
     } else if in_app || (category == Category::ProjectDependencies && installed) {
         Category::Bundled
@@ -252,6 +252,7 @@ fn place(category: Category, path: &Path) -> Category {
 mod tests {
     use super::*;
 
+    #[cfg(windows)]
     #[test]
     fn location_decides_the_category() {
         use Category::*;
@@ -266,6 +267,26 @@ mod tests {
             (ProjectDependencies, r"C:\Users\me\AppData\Local\Temp\x\target", Temporary),
             // A folder merely called temp is not inside a temporary folder.
             (Sdk, r"C:\work\temp", Sdk),
+        ] {
+            assert_eq!(place(from, Path::new(path)), want, "{path}");
+        }
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn location_decides_the_category() {
+        use Category::*;
+        for (from, path, want) in [
+            (Sdk, "/Users/me/.nvm/versions/node/v20", Sdk),
+            (Sdk, "/Applications/Xcode.app", Sdk),
+            (Sdk, "/Applications/Android Studio.app/Contents/jbr/Contents/Home", Bundled),
+            (Sdk, "/Library/Java/JavaVirtualMachines/a.jdk/Contents/Home", Sdk),
+            (ProjectDependencies, "/Users/me/Projects/app/node_modules", ProjectDependencies),
+            (ProjectDependencies, "/Users/me/.vscode/extensions/x/node_modules", Bundled),
+            (ProjectDependencies, "/Users/me/Library/Application Support/X/node_modules", Bundled),
+            (PackageCache, "/Users/me/Library/Caches/pip", PackageCache),
+            (ProjectDependencies, "/private/var/folders/ab/cd/T/x/target", Temporary),
+            (ProjectDependencies, "/private/tmp/x/target", Temporary),
         ] {
             assert_eq!(place(from, Path::new(path)), want, "{path}");
         }

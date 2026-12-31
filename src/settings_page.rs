@@ -6,8 +6,10 @@ use glassloom::gpui::{
     AnyElement, App, ClipboardItem, Context, Div, Image, ImageFormat, PathPromptOptions, SharedString, Window, div,
     img, prelude::*, px, rgb,
 };
+use sweep_clean::{CAN_CLEAN, ONLY_BIN};
 use sweep_scan::{Report, fixed_drives, is_within, size_label};
 
+use crate::platform::{Os, Platform};
 use crate::cleaning::Screen;
 use crate::data::{self, Grouping};
 use crate::extras::page_head;
@@ -85,6 +87,46 @@ const FAQ: [(&str, &str); 8] = [
     (
         "What does Keep do?",
         "SDK Sweep never suggests or cleans an item that you keep. You find them all under Settings, Keep list.",
+    ),
+    (
+        "Why does a project count as idle?",
+        "Nothing in it has changed for a while. You set how long under Settings, Projects.",
+    ),
+];
+
+/// The questions for macOS, where things only go to the Trash.
+const FAQ_ONLY_BIN: [(&str, &str); 10] = [
+    FAQ[0],
+    FAQ[1],
+    (
+        "Where does it go?",
+        "To the Trash. SDK Sweep never deletes anything for good on a Mac. The space is free once you empty the Trash.",
+    ),
+    (
+        "Can I get something back?",
+        "Yes, until you empty the Trash. Open History, pick the cleaning and press Restore. If that isn't possible, \
+         open the Trash and drag the folder back to where it was.",
+    ),
+    (
+        "Why can I not remove an SDK?",
+        "Uninstalling isn't available on macOS yet. Use the tool that installed it, such as Homebrew, or its own \
+         instructions.",
+    ),
+    (
+        "Why was something not cleaned?",
+        "Usually because a program is using it, or because it is synced with a cloud service or outside your home \
+         folder. The Review page and the result say which. Close the program and press Try again.",
+    ),
+    FAQ[6],
+    (
+        "Why could some folders not be read?",
+        "macOS asks before an app looks into places such as Documents, and keeps some to itself. You can allow more \
+         in System Settings, Privacy & Security, Full Disk Access.",
+    ),
+    (
+        "Why is the size different from what the Finder says?",
+        "Files that exist under several names are counted once, and disk images count what they use instead of what \
+         they could grow to. Copies that share their contents on the disk are counted in full.",
     ),
     (
         "Why does a project count as idle?",
@@ -199,8 +241,9 @@ impl Sweep {
             && let Some(report) = self.report.clone()
         {
             // Other folders count as projects now, so their last activity isn't known yet.
+            let skip = self.settings.skip.clone();
             self.in_background(
-                move || projects::last_worked(&report),
+                move || projects::last_worked(&report, &skip),
                 |this, worked, _| {
                     if let Some(worked) = worked {
                         this.worked = worked;
@@ -252,7 +295,8 @@ impl Sweep {
 
     pub fn settings_page(&self, section: Section, fit: Fit, cx: &mut Context<Self>) -> AnyElement {
         let kept = self.keeps.as_ref().map_or(0, |k| k.paths().len());
-        let nav = Section::ALL.map(|s| {
+        let sections = Section::ALL.into_iter().filter(|s| CAN_CLEAN || *s != Section::Cleaning);
+        let nav = sections.map(|s| {
             let on = s == section;
             let view = cx.weak_entity();
             let count = (s == Section::Keep && kept > 0).then(|| {
@@ -283,6 +327,7 @@ impl Sweep {
                 });
             })
         });
+        let nav: Vec<_> = nav.collect();
         let content: Vec<AnyElement> = match section {
             Section::Scanning => self.scanning_settings(cx),
             Section::Projects => self.project_settings(cx),
@@ -385,7 +430,7 @@ impl Sweep {
             .map(|(n, drive)| {
                 let active = !self.settings.off_drives.contains(drive);
                 let name = data::folder_name(drive);
-                let space = store::space(drive).map(|(free, total)| {
+                let space = Os::space(drive).map(|(free, total)| {
                     let gb = |bytes: u64| grouped((bytes + (1 << 29)) >> 30);
                     format!("{} GB free of {} GB", gb(free), gb(total))
                 });
@@ -590,12 +635,11 @@ impl Sweep {
                     .into_any_element()
             })
             .collect();
-        vec![
-            setting("Safe caches go to", about, place),
-            block("Free up space may suggest", "You can still choose everything else yourself.")
-                .children(rows)
-                .into_any_element(),
-        ]
+        let suggested = block("Free up space may suggest", "You can still choose everything else yourself.")
+            .children(rows)
+            .into_any_element();
+        // Without another place there is nothing to choose.
+        (!ONLY_BIN).then(|| setting("Safe caches go to", about, place)).into_iter().chain([suggested]).collect()
     }
 
     fn keep_list(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
@@ -656,7 +700,9 @@ impl Sweep {
     }
 
     fn faq(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        FAQ.iter()
+        let questions = if ONLY_BIN { &FAQ_ONLY_BIN[..] } else { &FAQ[..] };
+        questions
+            .iter()
             .enumerate()
             .map(|(n, (question, answer))| {
                 let open = self.question == Some(n);

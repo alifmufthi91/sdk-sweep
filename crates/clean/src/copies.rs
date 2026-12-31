@@ -15,6 +15,9 @@ pub fn copy_refusal(item: &Item, installed: &Installed, limits: &Limits) -> Opti
     if let Some(why) = out_of_bounds(item, limits) {
         return Some(why);
     }
+    if !crate::CAN_UNINSTALL {
+        return Some(crate::NO_UNINSTALLING.into());
+    }
     let kind = matches!(item.category, Category::Sdk | Category::Runtime | Category::DevTool);
     if status(item).0 != Status::Uninstall || !kind || item.name.starts_with("Docker") {
         return Some("Only SDKs and tools without an uninstaller can be moved.".into());
@@ -72,7 +75,7 @@ pub fn review_copy(item: &Item, limits: &Limits, cancel: &AtomicBool) -> Option<
     review_with(std::slice::from_ref(item), limits, cancel, Kind::Copy)
 }
 
-#[cfg(test)]
+#[cfg(all(test, windows))]
 mod tests {
     use super::*;
     use crate::uninstall::Program;

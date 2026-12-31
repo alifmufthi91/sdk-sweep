@@ -1,3 +1,5 @@
+// Added for Sweep. Cargo hides this for published crates, but not for a copy.
+#![cfg_attr(target_os = "macos", allow(deprecated))]
 #![doc = include_str!("../README.md")]
 #![deny(missing_docs)]
 #![allow(clippy::type_complexity)] // Not useful, GPUI makes heavy use of callbacks

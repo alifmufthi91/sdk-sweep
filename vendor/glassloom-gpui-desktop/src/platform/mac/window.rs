@@ -1579,6 +1579,19 @@ impl PlatformWindow for MacWindow {
             .detach()
     }
 
+    // Added for Sweep.
+    fn start_window_move(&self) {
+        // Released before the call, because the window reports back while it moves.
+        let window = self.0.lock().native_window;
+        unsafe {
+            let app = NSApplication::sharedApplication(nil);
+            let event: id = msg_send![app, currentEvent];
+            if event != nil {
+                let _: () = msg_send![window, performWindowDragWithEvent: event];
+            }
+        }
+    }
+
     fn titlebar_double_click(&self) {
         let this = self.0.lock();
         let window = this.native_window;

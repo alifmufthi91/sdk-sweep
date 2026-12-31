@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use std::{fs, io};
 
 use serde::{Deserialize, Serialize};
-use sweep_scan::is_within;
+use sweep_scan::{fixed_drives, is_within};
 
 use crate::data::Grouping;
 
@@ -81,7 +81,13 @@ impl Settings {
 
     /// Whether a place is on a drive that is off or in a folder to skip.
     pub fn leaves_out(&self, path: &Path) -> bool {
-        self.off_drives.iter().chain(&self.skip).any(|p| is_within(path, p))
+        let off = self.off_drives.iter().filter(|p| is_within(path, p)).max_by_key(|p| p.as_os_str().len());
+        // A drive that is on can be below one that is off.
+        let off = off.is_some_and(|off| {
+            let on = fixed_drives().into_iter().filter(|d| !self.off_drives.contains(d));
+            !on.into_iter().any(|on| is_within(path, &on) && is_within(&on, off))
+        });
+        off || self.skip.iter().any(|p| is_within(path, p))
     }
 
     /// Items that are smaller are hidden in lists and never chosen or suggested.
@@ -122,10 +128,12 @@ mod tests {
         fs::write(dir.join(FILE), "{").unwrap();
         assert!(Settings::load(&dir).is_err());
         fs::remove_dir_all(&dir).unwrap();
+        #[cfg(windows)]
         assert!(own.leaves_out(Path::new(r"e:\x")) && own.leaves_out(Path::new(r"D:\games")));
         assert!(!own.leaves_out(Path::new(r"D:\Games2")));
     }
 
+    #[cfg(windows)]
     #[test]
     fn folders_are_listed_once() {
         let mut list = vec![PathBuf::from(r"D:\a\b"), r"D:\c".into()];

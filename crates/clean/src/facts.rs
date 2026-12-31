@@ -1,10 +1,11 @@
 //! What a folder holds right now. Compared between the review and the removal.
 use std::fs;
 use std::io;
-use std::os::windows::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::time::SystemTime;
+
+use crate::platform::{Os, Platform};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Facts {
@@ -26,6 +27,17 @@ pub fn entries(folder: &Path) -> io::Result<Vec<String>> {
         .collect()
 }
 
+#[cfg(unix)]
+fn runs(file: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    fs::symlink_metadata(file).is_ok_and(|info| info.is_file() && info.mode() & 0o111 != 0)
+}
+
+#[cfg(not(unix))]
+fn runs(_: &Path) -> bool {
+    false
+}
+
 /// Programs and installers someone may want to keep from a Rust build folder: those of
 /// release builds and of packaging tools. Debug builds are made again all the time.
 pub fn finished_programs(target: &Path) -> Vec<String> {
@@ -42,7 +54,11 @@ pub fn finished_programs(target: &Path) -> Vec<String> {
     let mut collect = |folder: &Path, kinds: &[&str]| {
         for entry in fs::read_dir(folder).into_iter().flatten().flatten() {
             let path = entry.path();
-            let fits = path.extension().is_some_and(|x| kinds.iter().any(|k| x.eq_ignore_ascii_case(k)));
+            let fits = match path.extension() {
+                Some(x) => kinds.iter().any(|k| x.eq_ignore_ascii_case(k)),
+                // Programs have no extension there.
+                None => !cfg!(windows) && kinds.contains(&"exe") && runs(&path),
+            };
             if fits && entry.file_type().is_ok_and(|t| t.is_file()) {
                 found.push(entry.file_name().to_string_lossy().into_owned());
             }
@@ -63,7 +79,7 @@ pub fn finished_programs(target: &Path) -> Vec<String> {
         }
     }
     while let Some(folder) = packages.pop() {
-        collect(&folder, &["exe", "msi", "msix", "appx"]);
+        collect(&folder, &["exe", "msi", "msix", "appx", "dmg", "pkg"]);
         packages.extend(folders(&folder));
     }
     found.sort();
@@ -107,7 +123,6 @@ pub fn loaded(folder: &Path) -> Option<PathBuf> {
 
 /// Reads everything below `folder` without following links. `None` if cancelled.
 pub fn read(folder: &Path, cancel: &AtomicBool) -> Option<io::Result<Facts>> {
-    const ONLINE: u32 = 0x0040_0000 | 0x0004_0000 | 0x1000;
     let mut facts = Facts {
         files: 0,
         bytes: 0,
@@ -144,14 +159,17 @@ pub fn read(folder: &Path, cancel: &AtomicBool) -> Option<io::Result<Facts>> {
             // True for junctions as well.
             if kind.is_symlink() {
                 facts.links += 1;
+            } else if kind.is_dir() && sweep_scan::cloud_only(&info) {
+                // Looking into it would download it.
+                facts.online += 1;
             } else if kind.is_dir() {
                 open.push(path);
             } else {
                 facts.files += 1;
                 facts.bytes += info.len();
-                facts.online += u64::from(info.file_attributes() & ONLINE != 0);
+                facts.online += u64::from(Os::is_online_only(&info));
                 let image = path.extension().is_some_and(|x| {
-                    ["vhdx", "vhd", "vmdk", "vdi"].iter().any(|d| x.eq_ignore_ascii_case(d))
+                    ["vhdx", "vhd", "vmdk", "vdi", "sparseimage"].iter().any(|d| x.eq_ignore_ascii_case(d))
                 });
                 if image {
                     facts.disk_image = Some(path);

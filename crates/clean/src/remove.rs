@@ -10,7 +10,8 @@ use sweep_scan::Rules;
 
 use crate::history::Log;
 use crate::review::{Entry, Kind, Limits, Method, Review, examine, refusal_for};
-use crate::{bin, facts, win};
+use crate::facts;
+use crate::platform::{Id, Os, Platform};
 
 /// The rule for `LEFTOVER` finds this name.
 const STAGE: &str = ".sweep-cleaning";
@@ -20,7 +21,13 @@ pub enum Outcome {
     /// Gone for good.
     Deleted { bytes: u64 },
     /// In the Recycle Bin, so its space isn't free yet. `place` is where it is there.
-    Recycled { bytes: u64, place: PathBuf },
+    Recycled {
+        bytes: u64,
+        place: PathBuf,
+        /// Shows later that `place` still holds the same folder, if the bin itself doesn't.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        id: Option<u64>,
+    },
     /// Some of it is gone and some isn't.
     Partly { bytes: u64, why: String },
     /// Removed by its own uninstaller.
@@ -68,6 +75,9 @@ pub fn clean(
     history: &Path,
     progress: &Progress,
 ) -> io::Result<Outcomes> {
+    if !crate::CAN_CLEAN {
+        return Err(crate::not_here());
+    }
     let mut log = Log::open(history)?;
     let rules = Rules::built_in();
     for entry in &review.entries {
@@ -120,6 +130,9 @@ fn recheck<'a>(
         Method::TooBig if large_for_good => How::Delete,
         Method::TooBig => return Err("It doesn't fit in the Recycle Bin.".into()),
     };
+    if Os::ONLY_BIN && !matches!(how, How::Recycle) {
+        return Err("Nothing is deleted for good on this system.".into());
+    }
     // Something may have been installed or marked since the review.
     let refused = refusal_for(entry.kind, &entry.item, limits);
     if let Some(why) = refused {
@@ -138,8 +151,8 @@ fn recheck<'a>(
         return Err("It changed since the review, so something may be using it.".into());
     }
     if matches!(how, How::Recycle) {
-        let drive = win::drive_of(&entry.item.path).unwrap_or_default();
-        if now.facts.bytes >= win::bin_space(&drive) {
+        let drive = Os::drive_of(&entry.item.path).unwrap_or_default();
+        if now.facts.bytes >= Os::bin_space(&drive) {
             return Err("It doesn't fit in the Recycle Bin any more.".into());
         }
     }
@@ -151,6 +164,16 @@ fn carry_out(entry: &Entry, how: How, gives: u64) -> Outcome {
     let (path, bytes) = (&entry.item.path, seen.facts.bytes);
     // Never claims more than what is really given back.
     let freed = |gone: u64| gone.min(gives);
+    if Os::ONLY_BIN {
+        // Here a folder can be moved while its files are open, so moving it aside proves nothing.
+        if let Some(why) = Os::in_use(path) {
+            return skipped(why);
+        }
+        if Os::id(path).ok() != Some(seen.id) {
+            return skipped("Another folder took its place at the last moment.");
+        }
+        return recycle(path, seen.id, bytes, gives);
+    }
     // Windows refuses to move a folder while a file in it is open. Moving it aside proves
     // that none is, and keeps programs from starting to use it. Running ones are checked then.
     let stage = match Stage::move_in(path, seen.id) {
@@ -167,11 +190,7 @@ fn carry_out(entry: &Entry, how: How, gives: u64) -> Outcome {
         return Outcome::Partly { bytes: 0, why };
     }
     match how {
-        How::Recycle => match bin::recycle(path) {
-            Ok(place) => Outcome::Recycled { bytes: gives, place },
-            Err(why) if size(path) == bytes => skipped(why),
-            Err(why) => Outcome::Partly { bytes: bytes.saturating_sub(size(path)), why },
-        },
+        How::Recycle => recycle(path, seen.id, bytes, gives),
         How::Command(tool) => {
             let result = tool.run();
             let left = size(path);
@@ -190,6 +209,14 @@ fn carry_out(entry: &Entry, how: How, gives: u64) -> Outcome {
     }
 }
 
+fn recycle(path: &Path, id: Id, bytes: u64, gives: u64) -> Outcome {
+    match Os::recycle(path) {
+        Ok(place) => Outcome::Recycled { bytes: gives, place, id: Os::ONLY_BIN.then_some(id.1) },
+        Err(why) if size(path) == bytes => skipped(why),
+        Err(why) => Outcome::Partly { bytes: bytes.saturating_sub(size(path)), why },
+    }
+}
+
 fn size(path: &Path) -> u64 {
     match facts::read(path, &AtomicBool::new(false)) {
         Some(Ok(facts)) => facts.bytes,
@@ -205,7 +232,7 @@ struct Stage {
 }
 
 impl Stage {
-    fn move_in(from: &Path, id: win::Id) -> Result<Self, String> {
+    fn move_in(from: &Path, id: Id) -> Result<Self, String> {
         let (parent, name) =
             from.parent().zip(from.file_name()).ok_or("It has no folder around it.")?;
         let folder = parent.join(STAGE);
@@ -233,7 +260,7 @@ impl Stage {
             });
         }
         // What was moved must be the folder that was checked.
-        if win::id(&stage.moved).ok() != Some(id) {
+        if Os::id(&stage.moved).ok() != Some(id) {
             stage.move_back()?;
             return Err("Another folder took its place at the last moment.".into());
         }

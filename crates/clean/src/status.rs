@@ -3,6 +3,8 @@ use std::path::Path;
 
 use sweep_scan::{Category, Item};
 
+use crate::platform::{Os, Platform};
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Status {
     Safe,
@@ -49,8 +51,6 @@ const SAFE_CACHES: [(&str, &[&str]); 15] = [
 pub const RUST_OUTPUT: &str = "Rust build output (target)";
 /// Where a cleaning that was cut off left what it was deleting.
 pub const LEFTOVER: &str = "Unfinished SDK Sweep cleaning";
-const INSTALLED_PACKAGES: [&str; 4] =
-    ["npm global packages", "Scoop apps", "Chocolatey packages", "vcpkg"];
 const VS_PACKAGES: &str = "Visual Studio installer cache";
 const ANDROID_EMULATORS: &str = "Android emulators (AVD)";
 
@@ -87,8 +87,11 @@ pub fn status(item: &Item) -> (Status, String) {
         Category::PackageCache if safe_cache(name).is_some() => {
             (Safe, "A cache. Its tool downloads or builds again what it needs.")
         }
-        Category::PackageCache if INSTALLED_PACKAGES.contains(&name) => {
+        Category::PackageCache if Os::INSTALLED_PACKAGES.contains(&name) => {
             (Uninstall, "Tools you installed. Remove them with their package manager.")
+        }
+        _ if Os::IRREPLACEABLE.contains(&name) => {
+            (Protected, "Can't be made again. Remove what you don't need with the app that made it.")
         }
         Category::PackageCache if name == VS_PACKAGES => {
             (Protected, "Visual Studio needs it to repair or uninstall itself.")
@@ -143,9 +146,9 @@ pub(crate) fn own_files(item: &Item, entries: &[String]) -> Vec<String> {
         ".git", ".hg", ".svn", "cargo.toml", "pyproject.toml", "package.json", "go.mod",
         "requirements.txt", "pubspec.yaml",
     ];
-    const ENVIRONMENT: [&str; 14] = [
+    const ENVIRONMENT: [&str; 15] = [
         "include", "lib", "lib64", "scripts", "bin", "share", "etc", "man", "doc", "tcl",
-        "pyvenv.cfg", ".gitignore", "cachedir.tag", ".lock",
+        "pyvenv.cfg", ".gitignore", "cachedir.tag", ".lock", ".ds_store",
     ];
     // Flutter and Emscripten are used as copies of their own repository.
     let usual: &[&str] = match item.name.as_str() {
@@ -206,8 +209,8 @@ mod tests {
     fn names_used_here_exist_in_the_rules() {
         let rules = Rules::built_in();
         let known: Vec<&str> = rules.names().collect();
-        let used = SAFE_CACHES.iter().map(|c| c.0).chain(INSTALLED_PACKAGES);
-        let used = used.chain([RUST_OUTPUT, LEFTOVER, VS_PACKAGES, ANDROID_EMULATORS]);
+        let used = SAFE_CACHES.iter().map(|c| c.0).chain(Os::INSTALLED_PACKAGES.iter().chain(Os::IRREPLACEABLE).copied());
+        let used = used.chain([RUST_OUTPUT, LEFTOVER, ANDROID_EMULATORS]).chain(cfg!(windows).then_some(VS_PACKAGES));
         for name in used.chain(["Python virtual env"]) {
             assert!(known.contains(&name), "no rule is called {name}");
         }

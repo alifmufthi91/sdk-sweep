@@ -7,7 +7,7 @@ use sweep_scan::{Category, Item, Progress, is_within, measure};
 
 use crate::facts;
 use crate::review::{Kind, Limits, Review, off_limits, out_of_bounds, review_with};
-use crate::win;
+use crate::platform::{Os, Platform};
 
 /// The name of the item that stands for a whole project.
 pub const WHOLE_PROJECT: &str = "Whole project";
@@ -40,7 +40,7 @@ pub fn project_refusal(project: &Path, limits: &Limits) -> Option<String> {
     if let Some(why) = off_limits(project) {
         return Some(why.into());
     }
-    if win::personal_folders().iter().any(|f| is_within(f, project)) {
+    if Os::personal_folders().iter().any(|f| is_within(f, project)) {
         return Some("It holds your personal folders.".into());
     }
     let name = project.file_name().unwrap_or_default().to_string_lossy().to_lowercase();
@@ -49,7 +49,9 @@ pub fn project_refusal(project: &Path, limits: &Limits) -> Option<String> {
         return Some("It holds several projects.".into());
     }
     let below = std::fs::read_dir(project).into_iter().flatten().flatten();
-    let mut below = below.filter(|e| e.file_type().is_ok_and(|t| t.is_dir()));
+    // Looking into a folder that is only in the cloud would download it.
+    let here = |e: &std::fs::DirEntry| e.metadata().is_ok_and(|i| i.is_dir() && !sweep_scan::cloud_only(&i));
+    let mut below = below.filter(here);
     if !has_marker(project) && !below.any(|e| has_marker(&e.path())) {
         return Some("It doesn't look like a project.".into());
     }

@@ -5,6 +5,7 @@ use std::{fs, io};
 use sweep_scan::is_within;
 
 use crate::history::{Log, Past};
+use crate::platform::{Os, Platform};
 use crate::remove::Outcome;
 use crate::review::Limits;
 
@@ -33,11 +34,20 @@ fn origin(note: &Path) -> Option<PathBuf> {
 }
 
 fn problem(past: &Past, limits: &Limits) -> Option<String> {
-    let Some(Outcome::Recycled { place, .. }) = &past.outcome else {
-        return Some("It was not moved to the Recycle Bin.".into());
+    if !crate::CAN_CLEAN {
+        return Some(crate::NOT_HERE.into());
+    }
+    let Some(Outcome::Recycled { place, id, .. }) = &past.outcome else {
+        return Some(format!("It was not moved to the {}.", Os::BIN));
     };
     if !limits.only.is_empty() && !limits.only.iter().any(|o| is_within(&past.path, o)) {
         return Some("It is outside the folders SDK Sweep was started with.".into());
+    }
+    if Os::ONLY_BIN {
+        if !Os::still_in_bin(place, *id) {
+            return Some(format!("It is no longer in the {}.", Os::BIN));
+        }
+        return fs::symlink_metadata(&past.path).is_ok().then(|| TAKEN.into());
     }
     let in_bin = place.components().any(|c| c.as_os_str().eq_ignore_ascii_case("$Recycle.Bin"));
     if !in_bin || !fs::symlink_metadata(place).is_ok_and(|m| m.is_dir()) {
@@ -67,12 +77,15 @@ pub fn restore_blocked(past: &Past, limits: &Limits) -> Option<String> {
 
 /// Moves an item back to where it was. Never replaces anything that is there now.
 pub fn restore(past: &Past, limits: &Limits, history: &Path) -> io::Result<Outcome> {
+    if !crate::CAN_CLEAN {
+        return Err(crate::not_here());
+    }
     let mut log = Log::open(history)?;
     let outcome = match (problem(past, limits), &past.outcome) {
-        (None, Some(Outcome::Recycled { bytes, place })) => {
+        (None, Some(Outcome::Recycled { bytes, place, .. })) => {
             log.start(&past.path, &past.name)?;
             let parent = past.path.parent().unwrap_or(Path::new(""));
-            match fs::create_dir_all(parent).and_then(|()| fs::rename(place, &past.path)) {
+            match fs::create_dir_all(parent).and_then(|()| Os::put_back(place, &past.path)) {
                 Ok(()) => {
                     // Without its folder the note is only an empty entry in the bin.
                     if let Some(note) = note_of(place) {

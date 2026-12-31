@@ -3,6 +3,7 @@
 use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
+use std::path::MAIN_SEPARATOR;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::time::{Duration, Instant};
 
@@ -38,39 +39,21 @@ pub fn line() -> Hsla {
     white(0.09)
 }
 
-// Windows settings
+use crate::platform::{Os, Platform};
+
+// Settings of the system
 
 static OPAQUE: AtomicBool = AtomicBool::new(false);
 static STILL: AtomicBool = AtomicBool::new(false);
 /// Whether the last input came from the keyboard, which is when focus is shown.
 static KEYS: AtomicBool = AtomicBool::new(false);
 
-/// Reads "Transparency effects" and "Animation effects" from Windows.
-pub fn read_windows_settings() {
-    use windows_sys::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW};
-    use windows_sys::Win32::UI::WindowsAndMessaging::{SPI_GETCLIENTAREAANIMATION, SystemParametersInfoW};
-    let wide = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<u16>>();
-    let key = wide(r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize");
-    let name = wide("EnableTransparency");
-    let (mut on, mut len) = (1u32, 4u32);
-    // SAFETY: both names end in 0, and at most `len` bytes are written to `on`.
-    let read = unsafe {
-        RegGetValueW(
-            HKEY_CURRENT_USER,
-            key.as_ptr(),
-            name.as_ptr(),
-            RRF_RT_REG_DWORD,
-            std::ptr::null_mut(),
-            (&raw mut on).cast(),
-            &mut len,
-        )
-    };
+/// Reads whether the user wants less transparency or fewer animations.
+pub fn read_system_settings() {
+    let comfort = Os::comfort();
     let forced = cfg!(debug_assertions) && std::env::var_os("SWEEP_SOLID").is_some();
-    OPAQUE.store(forced || (read == 0 && on == 0), Relaxed);
-    let mut on = 1i32;
-    // SAFETY: this query writes one BOOL to the address given.
-    let read = unsafe { SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, (&raw mut on).cast(), 0) };
-    STILL.store(read != 0 && on == 0, Relaxed);
+    OPAQUE.store(forced || comfort.solid, Relaxed);
+    STILL.store(comfort.still, Relaxed);
 }
 
 /// Whether surfaces are solid instead of glass.
@@ -353,7 +336,7 @@ pub fn amount(label: &str, size: f32) -> Div {
 
 /// Lets a long path wrap after each folder.
 pub fn breakable(path: &str) -> String {
-    path.replace('\\', "\\\u{200b}")
+    path.replace(MAIN_SEPARATOR, &format!("{MAIN_SEPARATOR}\u{200b}"))
 }
 
 pub fn dot(color: Rgba) -> impl IntoElement {

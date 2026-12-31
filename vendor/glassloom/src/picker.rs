@@ -1,0 +1,657 @@
+//! A single-selection desktop segmented picker with separate pressed and committed choices.
+use crate::GlassSurface;
+use gpui::{
+    App, Bounds, Context, ElementId, FocusHandle, HitboxBehavior, Hsla, KeyDownEvent, MouseButton,
+    MouseMoveEvent, Pixels, SharedString, Window, WindowAppearance, canvas, div, prelude::*, px,
+    rgb, rgba,
+};
+use std::rc::Rc;
+
+pub(crate) type SelectAction = Rc<dyn Fn(usize, &mut Window, &mut App)>;
+
+#[derive(Default, PartialEq, Copy, Clone)]
+struct Interaction {
+    origin: Option<usize>,
+    pressed: Option<usize>,
+    keyboard: Option<usize>,
+}
+
+impl Interaction {
+    fn cursor(self, selected: usize, enabled: &[bool]) -> Option<usize> {
+        self.keyboard
+            .into_iter()
+            .chain([selected])
+            .find(|&i| enabled.get(i) == Some(&true))
+            .or_else(|| enabled.iter().position(|&available| available))
+    }
+
+    // Reconcile a live preview before painting or exposing it to an assistive client.
+    // Do not revive a cancelled drag or a stale cursor when an option returns.
+    fn reconcile(self, enabled: &[bool]) -> Self {
+        let unavailable = |i: usize| enabled.get(i) != Some(&true);
+        if self.origin.is_some_and(unavailable)
+            || self.pressed.is_some_and(unavailable)
+            || self.keyboard.is_some_and(unavailable)
+        {
+            Self::default()
+        } else {
+            self
+        }
+    }
+}
+
+fn adjacent(enabled: &[bool], mut index: usize, forward: bool) -> usize {
+    for _ in 0..enabled.len() {
+        index = if forward {
+            (index + 1) % enabled.len()
+        } else if index == 0 {
+            enabled.len() - 1
+        } else {
+            index - 1
+        };
+        if enabled[index] {
+            break;
+        }
+    }
+    index
+}
+
+struct PickerState {
+    focus: FocusHandle,
+    interaction: Interaction,
+    selected: usize,
+}
+
+impl PickerState {
+    fn set(&mut self, next: Interaction, cx: &mut Context<Self>) {
+        if self.interaction != next {
+            self.interaction = next;
+            cx.notify();
+        }
+    }
+}
+
+/// A controlled picker. Render it with the updated selected index after an action.
+/// An out-of-range index leaves the group unselected. An empty group has no tab stop.
+#[derive(IntoElement)]
+pub struct GlassSegmentedPicker {
+    id: ElementId,
+    label: SharedString,
+    labels: Vec<SharedString>,
+    enabled: Rc<[bool]>,
+    selected: usize,
+    select: SelectAction,
+    disabled: bool,
+    opaque: bool,
+    strength: Option<f32>,
+    accent: Option<Hsla>,
+    focus: Option<FocusHandle>,
+    touch_size: Option<gpui::Size<Pixels>>,
+}
+
+impl GlassSegmentedPicker {
+    /// Use this control's accessible name as the visible form label too.
+    pub fn labeled(self) -> crate::GlassLabeledContent {
+        crate::GlassLabeledContent::new(self.label.clone(), self).centered()
+    }
+
+    pub fn new<S: Into<SharedString>>(
+        id: impl Into<ElementId>,
+        label: impl Into<SharedString>,
+        options: impl IntoIterator<Item = S>,
+        selected: usize,
+        on_change: impl Fn(usize, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        let labels: Vec<_> = options.into_iter().map(Into::into).collect();
+        Self {
+            id: id.into(),
+            label: label.into(),
+            enabled: vec![true; labels.len()].into(),
+            labels,
+            selected,
+            select: Rc::new(on_change),
+            disabled: false,
+            opaque: false,
+            strength: None,
+            accent: None,
+            focus: None,
+            touch_size: None,
+        }
+    }
+
+    /// Give every option a minimum tap size. Segments widen together to
+    /// keep the dividers aligned with their touch boundaries. Only taps
+    /// use the extra height around the 24 pt face.
+    pub fn touch_targets(mut self, minimum: gpui::Size<Pixels>) -> Self {
+        self.touch_size = Some(minimum);
+        self
+    }
+
+    /// Disable all options, keeping the selected face visible.
+    pub fn disabled(mut self, value: bool) -> Self {
+        self.disabled = value;
+        self
+    }
+    /// Make one zero-based option unavailable without changing the selection.
+    /// Navigation skips it. An out-of-range index is ignored. Disabling the
+    /// entire picker takes precedence over individual options.
+    pub fn disabled_option(mut self, index: usize, disabled: bool) -> Self {
+        if let Some(option) = Rc::make_mut(&mut self.enabled).get_mut(index) {
+            *option = !disabled;
+        }
+        self
+    }
+
+    pub fn opaque(mut self, value: bool) -> Self {
+        self.opaque = value;
+        self
+    }
+    /// Draw the app's glass material beneath the track. The default Mac track is translucent.
+    pub fn strength(mut self, value: f32) -> Self {
+        self.strength = Some(value);
+        self
+    }
+    pub fn accent(mut self, color: impl Into<Hsla>) -> Self {
+        self.accent = Some(color.into());
+        self
+    }
+    pub fn track_focus(mut self, focus: &FocusHandle) -> Self {
+        self.focus = Some(focus.clone());
+        self
+    }
+}
+
+impl RenderOnce for GlassSegmentedPicker {
+    fn render(mut self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        self.opaque |= crate::reduced_transparency(window);
+        let state = window.use_keyed_state(self.id.clone(), cx, |window, cx| {
+            let focus = self
+                .focus
+                .unwrap_or_else(|| cx.focus_handle())
+                .tab_stop(true);
+            cx.on_blur(&focus, window, |state: &mut PickerState, _, cx| {
+                state.set(Interaction::default(), cx)
+            })
+            .detach();
+            cx.observe_window_activation(window, |state: &mut PickerState, w, cx| {
+                if !w.is_window_active() {
+                    state.set(Interaction::default(), cx);
+                }
+            })
+            .detach();
+            PickerState {
+                focus,
+                interaction: Interaction::default(),
+                selected: self.selected,
+            }
+        });
+        let count = self.labels.len();
+        let mut enabled = self.enabled;
+        if self.disabled {
+            Rc::make_mut(&mut enabled).fill(false);
+        }
+        let selected = self.selected;
+        let focus = state.read(cx).focus.clone();
+        let interaction = if state.read(cx).selected != selected {
+            Interaction::default()
+        } else {
+            state.read(cx).interaction.reconcile(&enabled)
+        };
+        if state.read(cx).selected != selected || state.read(cx).interaction != interaction {
+            state.update(cx, |s, cx| {
+                s.selected = selected;
+                s.set(interaction, cx);
+            });
+        }
+        let cursor = interaction.cursor(selected, &enabled);
+        let disabled = cursor.is_none();
+        if disabled {
+            crate::focus::leave_disabled(&focus, window, cx);
+        }
+        let cursor_index = cursor.unwrap_or_default();
+        let dark = matches!(
+            window.appearance(),
+            WindowAppearance::Dark | WindowAppearance::VibrantDark
+        );
+        let text_style = window.text_style();
+        let width = self
+            .labels
+            .iter()
+            .flat_map(|label| label.lines())
+            .map(|line| {
+                window
+                    .text_system()
+                    .shape_line(
+                        line.to_owned().into(),
+                        px(13.),
+                        &[text_style.to_run(line.len())],
+                        None,
+                    )
+                    .width
+                    .ceil()
+            })
+            .max()
+            .unwrap_or_default()
+            + px(24.);
+        let width = self
+            .touch_size
+            .map_or(width, |minimum| width.max(minimum.width));
+        let accent = self.accent.unwrap_or_else(|| {
+            #[cfg(all(target_os = "macos", not(gpui_accesskit)))]
+            {
+                let color = crate::picker_access::system_color(dark, false);
+                if color != 0x007affff {
+                    return rgba(color).into();
+                }
+            }
+            // The blue face differs slightly from the system accent in each appearance.
+            rgb(if dark { 0x117dff } else { 0x0277f8 }).into()
+        });
+        let track = match (dark, self.opaque) {
+            (true, true) => rgba(0x38383aff),
+            (false, true) => rgba(0xe5e5eaff),
+            (true, false) => rgba(0xffffff15),
+            (false, false) => rgba(0x00000014),
+        };
+        #[cfg(target_os = "windows")]
+        let group_id = crate::windows_access::node_id(&focus, window, cx);
+        let mut group = div()
+            .id(self.id)
+            .relative()
+            .flex_none()
+            .flex()
+            .h(px(24.))
+            .w(width * count as f32)
+            .text_size(px(13.))
+            .line_height(px(24.));
+        #[cfg(gpui_accesskit)]
+        {
+            group = group
+                .role(gpui::Role::RadioGroup)
+                .aria_label(self.label.clone())
+                .aria_disabled(disabled);
+        }
+
+        #[cfg(target_os = "windows")]
+        {
+            use crate::windows_access::{Node, Role, control};
+            let mut node = Node::new(Role::RadioGroup);
+            node.set_label(self.label.to_string());
+            if disabled {
+                node.set_disabled();
+            }
+            group = group.child(control(Some(group_id), None, node, None, |_, _, _| {}));
+        }
+
+        let tracking_state = state.clone();
+        let pointer_enabled = enabled.clone();
+        let strength = self.strength;
+        let opaque = self.opaque;
+        #[cfg(all(target_os = "macos", not(gpui_accesskit)))]
+        let peer_spec = (
+            self.label,
+            self.labels.clone(),
+            enabled.clone(),
+            self.select.clone(),
+            focus.clone(),
+        );
+        let track_face = canvas(
+            |bounds, w, _| w.insert_hitbox(bounds, HitboxBehavior::Normal),
+            move |bounds: Bounds<Pixels>, hitbox: gpui::Hitbox, w, cx| {
+                if let Some(value) = strength {
+                    GlassSurface::at_strength(value, px(6.))
+                        .opaque(opaque)
+                        .paint_with_calibration(
+                            bounds,
+                            w,
+                            crate::GlassCalibration::for_window(w, cx),
+                        );
+                }
+                w.paint_quad(gpui::fill(bounds, track).corner_radii(px(6.)));
+                if let Some(origin) = interaction.origin {
+                    w.on_mouse_event(move |event: &MouseMoveEvent, phase, w, cx| {
+                        if !phase.capture() {
+                            return;
+                        }
+                        let tracking = event.pressed_button == Some(MouseButton::Left);
+                        let pressed = (tracking
+                            && hitbox.is_hovered(w)
+                            && bounds.contains(&event.position))
+                        .then(|| ((event.position.x - bounds.origin.x) / width).floor() as usize)
+                        .filter(|&i| pointer_enabled.get(i) == Some(&true));
+                        tracking_state.update(cx, |s, cx| {
+                            s.set(
+                                Interaction {
+                                    origin: tracking.then_some(origin),
+                                    pressed,
+                                    keyboard: None,
+                                },
+                                cx,
+                            )
+                        });
+                    });
+                }
+                #[cfg(all(target_os = "macos", not(gpui_accesskit)))]
+                {
+                    let (label, labels, enabled_for_peer, action, focus) = peer_spec;
+                    let peer = w.use_keyed_state("picker-accessibility", cx, |w, cx| {
+                        crate::picker_access::Peer::new(w, cx, action.clone(), focus.clone())
+                    });
+                    let visible = bounds.intersect(&w.content_mask().bounds);
+                    peer.update(cx, |peer, _| {
+                        if let Some(peer) = peer {
+                            peer.update(
+                                &label,
+                                &labels,
+                                selected,
+                                cursor_index,
+                                &enabled_for_peer,
+                                focus.is_focused(w),
+                                bounds,
+                                visible,
+                                action,
+                            );
+                        }
+                    });
+                }
+                #[cfg(any(not(target_os = "macos"), gpui_accesskit))]
+                let _ = cx;
+            },
+        )
+        .absolute()
+        .inset_0()
+        .size_full();
+        group = group.child(track_face);
+
+        for (index, label) in self.labels.into_iter().enumerate() {
+            let disabled = !enabled[index];
+            let checked = index == selected;
+            let pressed = interaction.pressed == Some(index);
+            let mut item = div()
+                .id(index)
+                .relative()
+                .flex_none()
+                .h_full()
+                .w(width)
+                .flex()
+                .justify_center()
+                .items_center()
+                .rounded(px(6.))
+                .text_color(rgba(match (checked || dark, disabled) {
+                    (true, false) => 0xffffffff,
+                    (true, true) => 0xffffff88,
+                    (false, false) => 0x000000ff,
+                    (false, true) => 0x00000065,
+                }));
+            if checked {
+                item = item.bg(accent.opacity(if disabled { 0.7 } else { 1. }));
+            }
+            if pressed {
+                let shade = match (dark, checked) {
+                    (true, true) => 0xffffff1b,
+                    (true, false) => 0xffffff2e,
+                    (false, true) => 0x00000018,
+                    (false, false) => 0x0000002b,
+                };
+                item = item.child(div().absolute().inset_0().rounded(px(6.)).bg(rgba(shade)));
+            }
+            if index > 0
+                && !checked
+                && index - 1 != selected
+                && !pressed
+                && interaction.pressed != Some(index - 1)
+            {
+                item = item.child(
+                    div()
+                        .absolute()
+                        .left_0()
+                        .top(px(5.))
+                        .h(px(14.))
+                        .w(px(1.))
+                        .bg(rgba(if dark { 0xffffff45 } else { 0x00000045 })),
+                );
+            }
+            #[cfg(target_os = "windows")]
+            {
+                use crate::windows_access::{Action, Node, Role, control};
+                let mut node = Node::new(Role::RadioButton);
+                node.set_label(label.to_string());
+                node.set_toggled(checked.into());
+                node.set_selected(checked);
+                if disabled {
+                    node.set_disabled();
+                } else {
+                    node.add_action(Action::Focus);
+                    node.add_action(Action::Click);
+                }
+                let handle = focus.clone();
+                let cursor = state.clone();
+                let action = self.select.clone();
+                let focused_item = !disabled && cursor_index == index;
+                item = item.child(control(
+                    None,
+                    Some(group_id),
+                    node,
+                    focused_item.then(|| handle.clone()),
+                    move |request, w, cx| match request.action {
+                        Action::Focus if !disabled => {
+                            crate::focus::focus(&handle, w, cx);
+                            cursor.update(cx, |s, cx| {
+                                s.set(
+                                    Interaction {
+                                        keyboard: Some(index),
+                                        ..Interaction::default()
+                                    },
+                                    cx,
+                                )
+                            });
+                        }
+                        Action::Click if !disabled && !checked => action(index, w, cx),
+                        _ => {}
+                    },
+                ));
+            }
+            #[cfg(gpui_accesskit)]
+            {
+                item = item
+                    .role(gpui::Role::RadioButton)
+                    .aria_label(label.clone())
+                    .aria_toggled(checked.into())
+                    .when(
+                        !disabled && focus.is_focused(window) && cursor_index == index,
+                        |el| el.aria_active_descendant(),
+                    )
+                    .aria_disabled(disabled)
+                    .when(!disabled, |el| {
+                        let action = self.select.clone();
+                        el.on_a11y_action(gpui::AccessibleAction::Click, move |_, w, cx| {
+                            if !checked {
+                                action(index, w, cx)
+                            }
+                        })
+                    });
+            }
+            if !disabled {
+                let down = state.clone();
+                let up = state.clone();
+                let action = self.select.clone();
+                item = item
+                    .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                        #[cfg(all(target_os = "macos", not(gpui_accesskit)))]
+                        if !crate::picker_access::pointer_takes_focus() {
+                            window.prevent_default();
+                        }
+                        #[cfg(any(not(target_os = "macos"), gpui_accesskit))]
+                        let _ = window;
+                        down.update(cx, |s, cx| {
+                            s.set(
+                                Interaction {
+                                    origin: Some(index),
+                                    pressed: Some(index),
+                                    keyboard: None,
+                                },
+                                cx,
+                            )
+                        });
+                    })
+                    .on_mouse_up(MouseButton::Left, move |_, w, cx| {
+                        let armed = up.read(cx).interaction.origin.is_some();
+                        up.update(cx, |s, cx| s.set(Interaction::default(), cx));
+                        if armed && !checked {
+                            action(index, w, cx);
+                        }
+                    });
+            } else {
+                let up = state.clone();
+                item = item
+                    .on_mouse_down(MouseButton::Left, |_, w, _| w.prevent_default())
+                    .on_mouse_up(MouseButton::Left, move |_, _, cx| {
+                        if up.read(cx).interaction.origin.is_some() {
+                            up.update(cx, |s, cx| s.set(Interaction::default(), cx));
+                        }
+                    });
+            }
+            group = group.child(item.child(label));
+        }
+        if !disabled && focus.is_focused(window) && window.is_window_active() {
+            let index = cursor_index;
+            #[cfg(all(target_os = "macos", not(gpui_accesskit)))]
+            let ring = crate::picker_access::system_color(dark, true);
+            #[cfg(any(not(target_os = "macos"), gpui_accesskit))]
+            let ring = if dark { 0x1aa9ff7f } else { 0x0067f47f };
+            group = group.child(
+                div()
+                    .absolute()
+                    .left(width * index as f32 - px(3.))
+                    .top(px(-3.))
+                    .w(width + px(6.))
+                    .h(px(30.))
+                    .rounded(px(9.))
+                    .border(px(3.))
+                    .border_color(rgba(ring)),
+            );
+        }
+        let tap = self.touch_size.filter(|_| count != 0).map(|minimum| {
+            let size = gpui::size(width * count as f32, minimum.height.max(px(24.)));
+            (size, enabled.clone(), self.select.clone(), state.clone())
+        });
+        let group = group.when(!disabled, |el| {
+            let outside = state.clone();
+            let action = self.select;
+            el.track_focus(&focus)
+                .tab_stop(true)
+                .on_mouse_up_out(MouseButton::Left, move |_, _, cx| {
+                    outside.update(cx, |s, cx| {
+                        if s.interaction.origin.is_some() {
+                            s.set(Interaction::default(), cx);
+                        }
+                    });
+                })
+                .on_key_down(move |event: &KeyDownEvent, w, cx| {
+                    if event.keystroke.modifiers != Default::default() {
+                        return;
+                    }
+                    let input = state.read(cx).interaction;
+                    let Some(current) = input.cursor(selected, &enabled) else {
+                        return;
+                    };
+                    let cursor = match event.keystroke.key.as_str() {
+                        "left" => adjacent(&enabled, current, false),
+                        "right" => adjacent(&enabled, current, true),
+                        "escape"
+                            if input.origin.is_some()
+                                || Some(current)
+                                    != Interaction::default().cursor(selected, &enabled) =>
+                        {
+                            state.update(cx, |s, cx| s.set(Interaction::default(), cx));
+                            cx.stop_propagation();
+                            return;
+                        }
+                        "space" => {
+                            if !event.is_held && current != selected {
+                                action(current, w, cx);
+                            }
+                            cx.stop_propagation();
+                            return;
+                        }
+                        _ => return,
+                    };
+                    state.update(cx, |s, cx| {
+                        s.set(
+                            Interaction {
+                                keyboard: Some(cursor),
+                                ..Interaction::default()
+                            },
+                            cx,
+                        )
+                    });
+                    cx.stop_propagation();
+                })
+        });
+        if let Some((size, enabled, action, state)) = tap {
+            crate::touch::tap_regions(
+                group,
+                size,
+                gpui::Axis::Horizontal,
+                count,
+                move |index, w, cx| {
+                    if enabled[index] {
+                        state.update(cx, |s, cx| s.set(Interaction::default(), cx));
+                        if selected != index {
+                            action(index, w, cx);
+                        }
+                    }
+                },
+            )
+            .into_any_element()
+        } else {
+            group.into_any_element()
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Interaction, adjacent};
+
+    #[test]
+    fn traversal_is_a_single_reversible_ring_of_only_available_choices() {
+        for count in 0..=5 {
+            for mask in 0..(1 << count) {
+                let enabled: Vec<_> = (0..count).map(|i| mask & (1 << i) != 0).collect();
+                let ring: Vec<_> = (0..count).filter(|&i| enabled[i]).collect();
+                let idle = Interaction::default();
+                // With no selection, tab to the first usable option or skip the group.
+                assert_eq!(idle.cursor(usize::MAX, &enabled), ring.first().copied());
+                for (position, &current) in ring.iter().enumerate() {
+                    let next = ring[(position + 1) % ring.len()];
+                    assert_eq!(idle.cursor(current, &enabled), Some(current));
+                    assert_eq!(adjacent(&enabled, current, true), next);
+                    assert_eq!(adjacent(&enabled, next, false), current);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn removed_drag_endpoints_and_unavailable_previews_do_not_revive() {
+        let drag = Interaction {
+            origin: Some(0),
+            pressed: Some(2),
+            keyboard: None,
+        };
+        let all = [true; 3];
+        assert_eq!(drag.reconcile(&[true, false, true]).pressed, Some(2));
+        for options in [&[false, true, true][..], &[true, true], &[]] {
+            let restored = drag.reconcile(options).reconcile(&all);
+            assert_eq!(restored.origin, None);
+            assert_eq!(restored.pressed, None);
+        }
+        let preview = Interaction {
+            keyboard: Some(1),
+            ..Default::default()
+        };
+        let restored = preview.reconcile(&[true, false, true]).reconcile(&all);
+        assert_eq!(restored.cursor(2, &all), Some(2));
+    }
+}

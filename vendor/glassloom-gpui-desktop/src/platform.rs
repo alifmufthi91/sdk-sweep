@@ -73,6 +73,8 @@ pub use self::windows::accessibility::WindowsAccessNode;
 // Added for Sweep.
 #[cfg(target_os = "windows")]
 pub use self::windows::set_app_appearance;
+#[cfg(target_os = "macos")]
+pub use self::mac::set_app_appearance;
 #[cfg(target_os = "windows")]
 pub use accesskit as windows_accesskit;
 pub use app_menu::*;

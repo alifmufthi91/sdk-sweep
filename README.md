@@ -37,6 +37,21 @@ To update, close SDK Sweep and run the newer installer. Your settings, Keep list
 To uninstall, use **Installed apps** in the system settings. It is made for 64-bit PCs and tested on
 Windows 11.
 
+### macOS
+
+This is new. Cleaning only moves things to the Trash and never deletes anything for good, so the space
+is free once you empty it. It leaves alone whatever is in use, synced with a cloud service or outside
+your home folder. Uninstalling SDKs is not available yet. There is no download yet, so build it yourself:
+
+1. Install [Rust](https://rustup.rs) and Apple's command line tools (`xcode-select --install`).
+2. Run `./installer/build-macos.sh`.
+3. Open `dist/SDK Sweep.app`.
+
+With `--dmg` the script also makes a disk image in `dist`, for Macs with the same kind of processor.
+
+macOS asks before the app looks into places such as Documents. Folders you don't allow are listed as
+not read.
+
 ## How to use it
 
 ### 1. Scan
@@ -160,3 +175,10 @@ page before you clean.
 ## Contact
 
 Made by Kienz, alif.mufthi@gmail.com.
+
+## Other systems
+
+Everything that depends on the system is behind a trait called `Platform`. There is one in
+[crates/scan](crates/scan/src/platform/mod.rs), one in [crates/clean](crates/clean/src/platform/mod.rs)
+and one in [the app](src/platform/mod.rs), each with a file per system next to it. What the scanner
+looks for on macOS is in [signatures-macos.json](crates/scan/signatures-macos.json).

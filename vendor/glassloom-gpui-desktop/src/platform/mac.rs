@@ -53,6 +53,8 @@ pub(crate) use display_link::*;
 pub(crate) use keyboard::*;
 pub(crate) use platform::*;
 pub(crate) use window::*;
+// Added for Sweep.
+pub use window_appearance::set_app_appearance;
 
 #[cfg(feature = "font-kit")]
 pub(crate) use text_system::*;

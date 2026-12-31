@@ -2294,8 +2294,6 @@ dependencies = [
 [[package]]
 name = "glassloom"
 version = "0.2.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b2961c12985cb982425df322139513349307785b7fb23cc56cede496398d79ce"
 dependencies = [
  "ashpd 0.14.3",
  "async-channel",
@@ -6070,7 +6068,9 @@ name = "sweep"
 version = "2.2.1"
 dependencies = [
  "glassloom",
+ "libc",
  "log",
+ "objc",
  "serde",
  "serde_json",
  "sweep-clean",
@@ -6083,6 +6083,8 @@ dependencies = [
 name = "sweep-clean"
 version = "0.1.0"
 dependencies = [
+ "libc",
+ "objc",
  "serde",
  "serde_json",
  "sweep-scan",
@@ -6094,6 +6096,7 @@ dependencies = [
 name = "sweep-scan"
 version = "0.1.0"
 dependencies = [
+ "libc",
  "serde",
  "serde_json",
  "windows-sys 0.101.0",

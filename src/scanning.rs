@@ -5,6 +5,7 @@ use std::time::{Duration, Instant};
 use glassloom::gpui::{AnyElement, App, Context, Window, div, prelude::*, px, rgb};
 use sweep_scan::{Category, Item, Progress, size_label};
 
+use crate::platform::{Os, Platform};
 use crate::cleaning::items;
 use crate::extras::{Dialog, dialog};
 use crate::tube::{Part, Tube};
@@ -83,14 +84,13 @@ impl Sweep {
             .child(tight("See what your tools left behind", 60., LIGHT, -0.045))
             .child(
                 div().mt(px(16.)).w(px(560.)).text_size(px(16.)).line_height(px(24.)).text_color(mute()).child(
-                    "SDK Sweep looks through this PC for SDKs, caches and project dependencies. Scanning only looks. \
-                     Nothing is removed until you choose it and review it.",
+                    Os::WELCOME,
                 ),
             )
             .child(div().mt(px(24.)).flex().child(ui::sized_button(
                 "first-scan",
                 Kind::Main,
-                "Scan this PC",
+                Os::SCAN_LABEL,
                 52.,
                 15.,
                 32.,

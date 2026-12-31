@@ -7,8 +7,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::Options;
 use crate::report::{self, Item};
-use crate::rules::{Match, Rules};
-use crate::win;
+use crate::rules::{Match, Rules, SEPARATOR};
+use crate::platform::{Os, Platform};
 
 /// Live counters for a scan. Share it between the scan and whoever watches it.
 #[derive(Debug, Default)]
@@ -129,7 +129,10 @@ struct Queue {
 
 struct Walk<'a> {
     rules: &'a Rules,
+    /// What the user wants to be left out.
     skip: Vec<String>,
+    /// Left out as well, unless the scan starts there.
+    system: Vec<String>,
     progress: &'a Progress,
     queue: Mutex<Queue>,
     changed: Condvar,
@@ -140,18 +143,22 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 fn lower(path: &Path) -> String {
-    path.to_string_lossy().replace('/', "\\").trim_end_matches('\\').to_lowercase()
+    path.to_string_lossy()
+        .replace('/', std::path::MAIN_SEPARATOR_STR)
+        .trim_end_matches(SEPARATOR)
+        .to_lowercase()
 }
 
 /// Whether `path` is `folder` or lies below it, ignoring case.
 pub fn is_within(path: &Path, folder: &Path) -> bool {
     lower(path)
         .strip_prefix(&lower(folder))
-        .is_some_and(|rest| rest.is_empty() || rest.starts_with('\\'))
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with(SEPARATOR))
 }
 
-/// Makes roots absolute and drops any that lie inside another, so nothing counts twice.
-pub(crate) fn clean_roots(roots: &[PathBuf]) -> Vec<PathBuf> {
+/// Makes roots absolute and drops any that lie inside another, so nothing counts twice. A scan
+/// never goes from one drive to another, so a drive below another one stays.
+pub(crate) fn clean_roots(roots: &[PathBuf], drives: &[PathBuf]) -> Vec<PathBuf> {
     let mut roots: Vec<PathBuf> = roots
         .iter()
         .map(|r| std::path::absolute(r).unwrap_or_else(|_| r.clone()))
@@ -159,7 +166,8 @@ pub(crate) fn clean_roots(roots: &[PathBuf]) -> Vec<PathBuf> {
     roots.sort_by_key(|r| lower(r).len());
     let mut kept: Vec<PathBuf> = Vec::new();
     for root in roots {
-        if !kept.iter().any(|k| is_within(&root, k)) {
+        let around = kept.iter().filter(|k| is_within(&root, k));
+        if around.max_by_key(|k| k.as_os_str().len()).is_none_or(|k| drives.contains(&root) && *k != root) {
             kept.push(root);
         }
     }
@@ -172,16 +180,8 @@ pub(crate) fn walk(
     options: &Options,
     progress: &Progress,
 ) -> Option<Vec<Hit>> {
-    let mut skip: Vec<String> = options.skip.iter().map(|s| lower(s)).collect();
-    for root in roots {
-        if let Some(drive) = root.ancestors().last() {
-            skip.push(lower(&drive.join("$Recycle.Bin")));
-            skip.push(lower(&drive.join("System Volume Information")));
-        }
-    }
-    if !options.include_windows && let Some(dir) = std::env::var_os("windir") {
-        skip.push(lower(Path::new(&dir)));
-    }
+    let skip: Vec<String> = options.skip.iter().map(|s| lower(s)).collect();
+    let system = Os::places_to_skip(roots, options.include_windows).iter().map(|s| lower(s)).collect();
     let jobs: Vec<Job> = roots
         .iter()
         .map(|r| {
@@ -192,6 +192,7 @@ pub(crate) fn walk(
     let walk = Walk {
         rules,
         skip,
+        system,
         progress,
         queue: Mutex::new(Queue { open: jobs.len(), jobs }),
         changed: Condvar::new(),
@@ -256,15 +257,16 @@ impl Walk<'_> {
 
     fn visit(&self, path: &Path, folder: &Arc<Folder>, children: &mut Vec<Child>) {
         let path_lower = lower(path);
-        if self.skip.contains(&path_lower) {
+        if self.skip.contains(&path_lower) || folder.parent.is_some() && self.system.contains(&path_lower) {
             return;
         }
         let (mut size, mut files) = (0, 0);
         let mut best: Option<usize> = None;
-        let listed = win::list(path, |entry| {
+        let many_tools = Os::holds_many_tools(path);
+        let listed = Os::list(path, |entry| {
             let name = entry.name.to_string_lossy().to_lowercase();
             for &id in self.rules.by_entry.get(&name).into_iter().flatten() {
-                if best.is_none_or(|b| id < b) && self.contents_match(id, path) {
+                if !many_tools && best.is_none_or(|b| id < b) && self.contents_match(id, path) {
                     best = Some(id);
                 }
             }
@@ -310,7 +312,7 @@ impl Walk<'_> {
     fn unread(&self, path: &Path, error: &std::io::Error) {
         self.progress.unreadable.fetch_add(1, Relaxed);
         let why = match error.kind() {
-            std::io::ErrorKind::PermissionDenied => "Windows denied access.".into(),
+            std::io::ErrorKind::PermissionDenied => format!("{} denied access.", Os::NAME),
             std::io::ErrorKind::NotFound => "It was gone by the time SDK Sweep got there.".into(),
             _ => error.to_string(),
         };
@@ -324,15 +326,15 @@ impl Walk<'_> {
         let Match::Contents { all, any, none } = &self.rules.list[id].matches else {
             return false;
         };
-        let has = |p: &String| win::exists(&dir.join(p));
+        let has = |p: &String| Os::exists(&dir.join(p));
         all.iter().all(has) && !none.iter().any(has) && (any.is_empty() || any.iter().any(has))
     }
 
     fn folder_rule(&self, path_lower: &str) -> Option<usize> {
-        let name = path_lower.rsplit('\\').next()?;
+        let name = path_lower.rsplit(SEPARATOR).next()?;
         self.rules.by_folder.get(name)?.iter().copied().find(|id| {
             matches!(&self.rules.list[*id].matches, Match::PathEnd(end)
-                if path_lower.strip_suffix(end.as_str()).is_some_and(|rest| rest.ends_with('\\')))
+                if path_lower.strip_suffix(end.as_str()).is_some_and(|rest| rest.ends_with(SEPARATOR)))
         })
     }
 
@@ -352,12 +354,31 @@ impl Walk<'_> {
 mod tests {
     use super::*;
 
+    #[cfg(windows)]
     #[test]
     fn roots_inside_other_roots_are_dropped() {
         let roots = [r"C:\Work\app", r"C:\work", r"C:\Workshop", r"C:\Work\"].map(PathBuf::from);
-        let kept = clean_roots(&roots);
+        let kept = clean_roots(&roots, &[]);
         assert_eq!(kept.len(), 2, "{kept:?}");
         assert!(kept.contains(&PathBuf::from(r"C:\Workshop")));
-        assert_eq!(clean_roots(&[r"C:\Work".into(), r"C:\".into()]), [PathBuf::from(r"C:\")]);
+        assert_eq!(clean_roots(&[r"C:\Work".into(), r"C:\".into()], &[]), [PathBuf::from(r"C:\")]);
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn roots_inside_other_roots_are_dropped() {
+        let roots = ["/Work/app", "/work", "/Workshop", "/Work/"].map(PathBuf::from);
+        let kept = clean_roots(&roots, &[]);
+        assert_eq!(kept.len(), 2, "{kept:?}");
+        assert!(kept.contains(&PathBuf::from("/Workshop")));
+        assert_eq!(clean_roots(&["/Work".into(), "/".into()], &[]), [PathBuf::from("/")]);
+        // Another drive stays, but only once and without its folders.
+        let drives = ["/", "/Volumes/Work"].map(PathBuf::from);
+        let roots = ["/", "/Users", "/Volumes/Work", "/Volumes/Work", "/Volumes/Work/a"].map(PathBuf::from);
+        assert_eq!(clean_roots(&roots, &drives), drives);
+        assert!(is_within(Path::new("/Users/me"), Path::new("/")));
+        assert!(!is_within(Path::new("/"), Path::new("/Users/me")));
+        // A backslash is an ordinary character here.
+        assert!(!is_within(Path::new(r"/a\b"), Path::new("/a")));
     }
 }

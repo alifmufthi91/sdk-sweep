@@ -16,7 +16,7 @@ use windows::Win32::UI::Shell::{
 };
 use windows::core::{HRESULT, PCWSTR, Ref, Result, implement};
 
-use crate::win::wide;
+use super::windows::wide;
 
 #[implement(IFileOperationProgressSink)]
 struct Watch(Rc<RefCell<Option<PathBuf>>>);

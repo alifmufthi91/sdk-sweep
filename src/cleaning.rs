@@ -10,8 +10,8 @@ use glassloom::gpui::{
     AnyElement, App, Context, Div, Rgba, SharedString, Window, div, prelude::*, px, rgb,
 };
 use sweep_clean::{
-    Entry, Limits, Method, Outcome, Outcomes, Progress, Review, Status, clean, review, review_copy,
-    review_project, status,
+    BIN, BIN_SHORT, CAN_CLEAN, Entry, Limits, Method, ONLY_BIN, Outcome, Outcomes, Progress, Review, Status, clean,
+    review, review_copy, review_project, status,
 };
 use sweep_scan::{Category, Item, size_label};
 
@@ -65,7 +65,7 @@ fn sum(review: &Review, keep: impl Fn(&Entry) -> bool) -> (usize, u64) {
 
 impl Sweep {
     pub fn can_choose(&self, item: &Item) -> bool {
-        self.keeps.as_ref().is_ok_and(|k| data::status(item, k).0.can_clean())
+        CAN_CLEAN && self.keeps.as_ref().is_ok_and(|k| data::status(item, k).0.can_clean())
     }
 
     pub fn choose(&mut self, path: PathBuf, chosen: bool, cx: &mut Context<Self>) {
@@ -116,9 +116,9 @@ impl Sweep {
 
     /// What cleaning an item will do, as far as that shows before the review.
     pub fn outlook(&self, item: &Item) -> (&'static str, bool) {
-        let to_bin = self.settings.caches_to_bin && item.category == Category::PackageCache;
+        let to_bin = ONLY_BIN || self.settings.caches_to_bin && item.category == Category::PackageCache;
         let good = status(item).0 == Status::Safe && !to_bin;
-        (if good { "Deleted for good" } else { "To the Recycle Bin" }, good)
+        (if good { "Deleted for good" } else { sweep_clean::TO_BIN }, good)
     }
 
     pub fn limits(&self) -> Option<Limits> {
@@ -431,7 +431,7 @@ impl Sweep {
                 .flex_1()
                 .min_w_0()
                 .child(short(format!("{name}, {size}")).text_size(px(16.)).line_height(px(22.)).font_weight(MEDIUM))
-                .child(div().text_color(mute()).child("To the Recycle Bin. Empty it to get the space back."));
+                .child(div().text_color(mute()).child(format!("{}. Empty it to get the space back.", sweep_clean::TO_BIN)));
             body.push(
                 div().flex().items_center().gap(px(14.)).child(badge("bin", TO_BIN)).child(text).into_any_element(),
             );
@@ -474,7 +474,7 @@ impl Sweep {
                             div()
                                 .font_weight(MEDIUM)
                                 .text_color(rgb(WARN))
-                                .child("Exists nowhere else, once the Recycle Bin is emptied"),
+                                .child(format!("Exists nowhere else, once the {BIN} is emptied")),
                         )
                         .child(div().mt(px(8.)).mb(px(6.)).flex().flex_col().gap(px(2.)).children(lines))
                         .child(labeled_tick("losses", accepted, "I don't need this work any more", change))
@@ -507,14 +507,14 @@ impl Sweep {
             parts.push(Part::new("Deleted for good", good.1, FOR_GOOD));
         }
         if bin.0 > 0 {
-            parts.push(Part::new("To the Recycle Bin", bin.1, TO_BIN));
+            parts.push(Part::new(sweep_clean::TO_BIN, bin.1, TO_BIN));
         }
         let tube = self.task_tube("review", fit);
         let tube = if parts.is_empty() { tube.empty() } else { tube.draw(parts, all.1, None, None, None) };
         let panel = |f: Fate, cx: &mut Context<Self>| {
             let (sign, color, title, note, sums, handle) = match f {
                 Fate::ForGood => ("cross", FOR_GOOD, "Deleted for good", "cannot be restored", good, &self.scrolls.page),
-                Fate::Bin => ("bin", TO_BIN, "To the Recycle Bin", "can be restored", bin, &self.scrolls.second),
+                Fate::Bin => ("bin", TO_BIN, sweep_clean::TO_BIN, "can be restored", bin, &self.scrolls.second),
                 Fate::Stays => ("careful", AMBER, "Stays", "can't be cleaned now", stay, &self.scrolls.third),
             };
             let rows: Vec<AnyElement> = review
@@ -539,7 +539,7 @@ impl Sweep {
         let view = cx.weak_entity();
         let too_big = (big.0 > 0).then(|| {
             let text = format!(
-                "Also delete for good what doesn't fit in the Recycle Bin: {}, {}",
+                "Also delete for good what doesn't fit in the {BIN}: {}, {}",
                 items(big.0),
                 size_label(big.1)
             );
@@ -556,9 +556,9 @@ impl Sweep {
         let summary = match (good.0, bin.0) {
             (0, 0) => "Nothing chosen".into(),
             (_, 0) => format!("{} free right away", size_label(good.1)),
-            (0, _) => format!("{} free once you empty the bin", size_label(bin.1)),
+            (0, _) => format!("{} free once you empty the {BIN_SHORT}", size_label(bin.1)),
             _ => format!(
-                "{} free right away, {} once you empty the bin",
+                "{} free right away, {} once you empty the {BIN_SHORT}",
                 size_label(good.1),
                 size_label(bin.1)
             ),
@@ -615,7 +615,7 @@ impl Sweep {
             entry.warnings().iter().filter(|w| *w == RECENT).cloned().collect();
         match entry.method() {
             Method::Command(tool) => quiet.push(format!("Deleted with {}", tool.label)),
-            Method::TooBig => warnings.insert(0, "Too big for the Recycle Bin".into()),
+            Method::TooBig => warnings.insert(0, format!("Too big for the {BIN}")),
             Method::Blocked(why) => warnings = vec![why.clone()],
             Method::Delete | Method::Recycle => {}
         }
@@ -777,7 +777,7 @@ impl Sweep {
         }
         let left: u64 = parts.iter().map(|p| p.bytes).sum();
         if binned > 0 {
-            parts.push(Part::new("Recycle Bin", binned, TO_BIN));
+            parts.push(Part::new(BIN, binned, TO_BIN));
         }
         if freed > 0 {
             parts.push(Part { color: None, level: 0., ink: INK, ..Part::new("Free again", freed, 0) });
@@ -799,10 +799,10 @@ impl Sweep {
             note.push(format!("{} could not be cleaned.", items(failed.len())));
         }
         if binned > 0 && freed > 0 {
-            note.push(format!("{} moved to the Recycle Bin.", size_label(binned)));
+            note.push(format!("{} moved to the {BIN}.", size_label(binned)));
         }
         if binned > 0 {
-            let place = if freed > 0 { "" } else { "It is in the Recycle Bin. " };
+            let place = if freed > 0 { String::new() } else { format!("It is in the {BIN}. ") };
             note.push(format!("{place}Empty it to get the space back."));
         } else if freed > 0 && failed.is_empty() {
             note.push("The space is free again.".into());
@@ -932,7 +932,7 @@ fn gone(outcome: &Outcome) -> bool {
 fn said(outcome: &Outcome) -> String {
     match outcome {
         Outcome::Deleted { .. } => "Deleted".into(),
-        Outcome::Recycled { .. } => "In the Recycle Bin".into(),
+        Outcome::Recycled { .. } => sweep_clean::IN_BIN.into(),
         Outcome::Partly { .. } => "Partly deleted".into(),
         Outcome::Restored { .. } => "Restored".into(),
         Outcome::Uninstalled { .. } => "Uninstalled".into(),

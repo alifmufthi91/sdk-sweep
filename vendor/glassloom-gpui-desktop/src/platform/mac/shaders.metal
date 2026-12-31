@@ -44,6 +44,9 @@ struct GradientColor {
 };
 GradientColor prepare_fill_color(uint tag, uint color_space, Hsla solid, Hsla color0, Hsla color1);
 
+// Added for Sweep.
+float4 light_color(Quad quad, float2 position, float4 solid, float4 color0, float4 color1);
+
 struct QuadVertexOutput {
   uint quad_id [[flat]];
   float4 position [[position]];
@@ -109,6 +112,11 @@ fragment float4 quad_fragment(QuadFragmentInput input [[stage_in]],
                               constant Quad *quads
                               [[buffer(QuadInputIndex_Quads)]]) {
   Quad quad = quads[input.quad_id];
+  // Added for Sweep.
+  if (uint(quad.background.tag) >= 3) {
+    return light_color(quad, input.position.xy, input.background_solid,
+      input.background_color0, input.background_color1);
+  }
   float4 background_color = fill_color(quad.background, input.position.xy, quad.bounds,
     input.background_solid, input.background_color0, input.background_color1);
 
@@ -1150,6 +1158,11 @@ GradientColor prepare_fill_color(uint tag, uint color_space, Hsla solid,
   GradientColor out;
   if (tag == 0 || tag == 2) {
     out.solid = hsla_to_rgba(solid);
+  } else if (tag >= 3) {
+    // Added for Sweep, see light_color.
+    out.solid = hsla_to_rgba(solid);
+    out.color0 = hsla_to_rgba(color0);
+    out.color1 = hsla_to_rgba(color1);
   } else if (tag == 1) {
     out.color0 = hsla_to_rgba(color0);
     out.color1 = hsla_to_rgba(color1);
@@ -1244,6 +1257,42 @@ float4 fill_color(Background background,
   }
 
   return color;
+}
+
+// Added for Sweep: light inside a rounded quad, `edge_light`, `bloom` and `inner_glow` in
+// color.rs. The same as light_color in windows/shaders.hlsl.
+float4 light_color(Quad quad, float2 position, float4 solid, float4 color0, float4 color1) {
+  float sdf = quad_sdf(position, quad.bounds, quad.corner_radii);
+  float inside = saturate(0.5 - sdf);
+  float amount = quad.background.gradient_angle_or_pattern_height;
+  if (uint(quad.background.tag) == 3) {
+    // Where the shape no longer covers itself after moving it by the width of a line.
+    float2 x = float2(amount, 0.0);
+    float2 y = float2(0.0, amount);
+    float top = saturate(0.5 + quad_sdf(position - y, quad.bounds, quad.corner_radii));
+    float bottom = saturate(0.5 + quad_sdf(position + y, quad.bounds, quad.corner_radii));
+    float left = saturate(0.5 + quad_sdf(position - x, quad.bounds, quad.corner_radii));
+    float right = saturate(0.5 + quad_sdf(position + x, quad.bounds, quad.corner_radii));
+    float4 color = solid;
+    color.a = 1.0 - (1.0 - color0.a * top) * (1.0 - color1.a * bottom)
+        * (1.0 - solid.a * left) * (1.0 - solid.a * right);
+    color.a *= inside;
+    return color;
+  }
+  if (uint(quad.background.tag) == 4) {
+    float2 size = float2(quad.bounds.size.width, quad.bounds.size.height);
+    float2 origin = float2(quad.bounds.origin.x, quad.bounds.origin.y);
+    float2 radii = size * float2(quad.background.colors[0].percentage, quad.background.colors[1].percentage);
+    float2 center = origin + size * float2(0.5, amount);
+    float t = length((position - center) / max(radii, float2(0.001, 0.001)));
+    solid.a *= saturate(1.0 - t) * inside;
+    return solid;
+  }
+  // A blur of CSS size b has a standard deviation of b / 2.
+  float depth = -sdf - quad.background.colors[0].percentage;
+  float2 fade = 0.5 - 0.5 * erf(float2(depth, 0.0) * (sqrt(2.0) / max(amount, 0.001)));
+  solid.a *= fade.x * inside;
+  return solid;
 }
 
 // xy is the outward normal, z is signed distance from this member.

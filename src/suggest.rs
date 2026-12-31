@@ -101,7 +101,7 @@ pub fn suggest(report: &Report, worked: &Worked, limits: &Limits, allowed: Allow
     picks
 }
 
-#[cfg(test)]
+#[cfg(all(test, windows))]
 mod tests {
     use super::*;
     use std::time::{Duration, SystemTime};

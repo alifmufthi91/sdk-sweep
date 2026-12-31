@@ -5,7 +5,7 @@ use glassloom::gpui::{
     AnyElement, App, Context, Div, ScrollHandle, SharedString, Window, div, prelude::*, px, relative, rgb,
 };
 use sweep_clean::{
-    History, How, Installed, Outcome, Past, Run, Uninstaller, can_restore, copy_refusal, history, local_time,
+    BIN, History, How, Installed, ONLY_BIN, Outcome, Past, Run, Uninstaller, can_restore, copy_refusal, history, local_time,
     notes, restore, restore_blocked, uninstall, uninstallers,
 };
 use sweep_scan::{Item, size_label};
@@ -344,8 +344,7 @@ impl Sweep {
                 Err(e) => (format!("The history can't be read: {e}"), "Cleaning still works."),
                 Ok(_) => (
                     "No cleaning yet".into(),
-                    "Each cleaning will be listed here. Items that went to the Recycle Bin can be restored from this \
-                     page until you empty the bin.",
+                    EMPTY_HISTORY,
                 ),
             };
             let action = button("choose-what", Kind::Main, "Choose what to clean", self.closer(cx));
@@ -375,7 +374,7 @@ impl Sweep {
         let scale = parts.iter().map(|p| p.bytes).sum();
         let tube = self.task_tube("history", fit);
         let tube = if parts.is_empty() { tube.empty() } else { tube.draw(parts, scale, None, None, None) };
-        let mut note = format!("{} moved to the Recycle Bin so far", size_label(binned));
+        let mut note = format!("{} moved to the {BIN} so far", size_label(binned));
         if history.damaged > 0 {
             note += &format!(". Lines of the log that can't be read: {}", history.damaged);
         }
@@ -386,9 +385,9 @@ impl Sweep {
             let first = if gone > 0 || bin == 0 {
                 format!("{} deleted", size_label(gone))
             } else {
-                format!("{} to the Recycle Bin", size_label(bin))
+                format!("{} to the {BIN}", size_label(bin))
             };
-            let second = (gone > 0 && bin > 0).then(|| format!("{} to the Recycle Bin", size_label(bin)));
+            let second = (gone > 0 && bin > 0).then(|| format!("{} to the {BIN}", size_label(bin)));
             let look = |d: Pressable| {
                 d.w_full()
                     .h(px(66.))
@@ -691,6 +690,13 @@ fn written(time: &str) -> String {
     parts().unwrap_or_else(|| time.to_string())
 }
 
+const EMPTY_HISTORY: &str = if ONLY_BIN {
+    "Each cleaning will be listed here. Items can be restored from this page until you empty the Trash."
+} else {
+    "Each cleaning will be listed here. Items that went to the Recycle Bin can be restored from this page until you \
+     empty the bin."
+};
+
 /// Whether something that `run` moved to the bin was put back later.
 fn restored(history: &History, run: &Run, past: &Past) -> bool {
     let later = history.runs.iter().take_while(|r| r.started > run.started);
@@ -711,9 +717,9 @@ fn tell(outcome: Option<&Outcome>) -> (String, String, Option<String>) {
             (size_label(*bytes), "Partly deleted".into(), Some(why.clone()))
         }
         Some(Outcome::Skipped { why }) => (none(), "Not cleaned".into(), Some(why.clone())),
-        Some(Outcome::Recycled { bytes, place }) => {
-            let now = if place.exists() { "In the Recycle Bin" } else { "No longer in the Recycle Bin" };
-            (size_label(*bytes), now.into(), None)
+        Some(Outcome::Recycled { bytes, place, .. }) => {
+            let now = if place.exists() { sweep_clean::IN_BIN.into() } else { format!("No longer in the {BIN}") };
+            (size_label(*bytes), now, None)
         }
     }
 }

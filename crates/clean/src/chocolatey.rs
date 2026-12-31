@@ -2,7 +2,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use crate::win;
+use crate::platform::{Os, Platform};
 
 #[derive(Clone, Debug, Default)]
 pub struct Package {
@@ -146,7 +146,7 @@ impl Chocolatey {
         let mut packages: Vec<Package> =
             folders.filter_map(|e| Package::read(folder, &e.path())).collect();
         packages.sort_by_key(|p| p.id.to_lowercase());
-        Some(Self { folder: folder.into(), packages, admin: !win::can_write(&lib) })
+        Some(Self { folder: folder.into(), packages, admin: !Os::can_write(&lib) })
     }
 
     pub fn program(&self) -> PathBuf {
@@ -201,7 +201,7 @@ impl Chocolatey {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, windows))]
 pub mod tests {
     use super::*;
 
