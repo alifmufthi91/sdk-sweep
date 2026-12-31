@@ -250,12 +250,13 @@ pub(crate) fn examine(
         Ok(facts) => facts,
         Err(e) => return Some(Err(format!("It can't be read: {e}"))),
     };
+    // Such folders are not looked into, so the checks below would miss what they hold.
+    if facts.online > 0 {
+        return Some(Err("Some of it is only in the cloud, and would be removed there too.".into()));
+    }
     if let Some(image) = &facts.disk_image {
         let name = image.file_name().unwrap_or_default().to_string_lossy().into_owned();
         return Some(Err(format!("It holds a virtual disk: {name}")));
-    }
-    if facts.online > 0 && Os::ONLY_BIN {
-        return Some(Err("Some of it is only in the cloud, and would be removed there too.".into()));
     }
     if facts.unreadable > 0 {
         return Some(Err("Parts of it can't be read, so it can't be checked.".into()));
@@ -335,9 +336,6 @@ pub(crate) fn review_with(
                 if let Some(p) = programs.iter().find(|p| is_within(p, &item.path)) {
                     let name = p.file_name().unwrap_or_default().to_string_lossy();
                     entry.warnings.push(format!("In use: {name} is running from it"));
-                }
-                if facts.online > 0 {
-                    entry.warnings.push("Has files that are only online, and deletes them there".into());
                 }
                 let to_bin = limits.caches_to_bin && item.category == Category::PackageCache;
                 entry.method = if kind == Kind::Cleanable && !Os::ONLY_BIN && !to_bin && confirmed(item, &names) {

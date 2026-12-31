@@ -120,6 +120,7 @@ The keyboard works too: `Tab` moves, `Enter` presses, `Ctrl+F` searches, `F5` re
   the Recycle Bin, unless it doesn't fit and you allow deleting it.
 - Every folder is checked again right before it is removed. If it changed or is in use, it stays.
 - System folders, folders of installed programs, your personal folders, and Docker and WSL data are never cleaned.
+- Anything with files that are only in the cloud, such as in OneDrive, is never cleaned.
 - Everything it removes is written to a log first, which is what History shows.
 
 ## Files it keeps

@@ -15,7 +15,7 @@ pub struct Facts {
     /// The last time anything in it was changed.
     pub changed: SystemTime,
     pub unreadable: u64,
-    /// Files that exist only online, where deleting them would delete them too.
+    /// Files and folders that exist only online, where deleting them would delete them too.
     pub online: u64,
     pub disk_image: Option<PathBuf>,
 }

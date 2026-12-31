@@ -176,6 +176,44 @@ fn links_are_removed_but_never_followed() {
     d.precious_is_safe();
 }
 
+/// Marks something as only online, the way cloud services do.
+fn only_online(path: &Path) {
+    let made = Command::new("attrib").arg("+O").arg(path).output().unwrap();
+    assert!(made.status.success() && made.stdout.is_empty(), "{made:?}");
+}
+
+#[test]
+fn what_is_only_online_is_refused() {
+    for online in ["app/node_modules/a", "app/node_modules/a/index.js", "app/node_modules"] {
+        let d = Dummy::new();
+        // The disk can't be found without looking into the folder.
+        d.packages().file("app/node_modules/a/disk.vhdx", 10).file("app/package.json", 2);
+        let items = d.items();
+        only_online(&d.path(online));
+        let r = review(&items, &d.limits, &AtomicBool::new(false)).unwrap();
+        let why = blocked(&r);
+        assert!(why.contains("cloud"), "{online}: {why}");
+        let whole = review_project(&d.path("app"), &d.limits, &AtomicBool::new(false)).unwrap();
+        assert!(blocked(&whole).contains("cloud"), "{online}: {whole:?}");
+        d.clean_with(r, true);
+        d.clean_with(whole, true);
+        assert!(d.path("app/node_modules/a/index.js").exists());
+        d.precious_is_safe();
+    }
+}
+
+#[test]
+fn what_went_online_after_the_review_stays() {
+    let d = Dummy::new();
+    d.gradle_cache();
+    let r = d.review();
+    assert!(matches!(r.entries()[0].method(), Method::Delete), "{r:?}");
+    only_online(&d.path(".gradle/caches/deep"));
+    let why = why(&d.clean(r));
+    assert!(why.contains("cloud"), "{why}");
+    assert!(d.path(".gradle/caches/deep/er/b").exists());
+}
+
 #[test]
 fn a_folder_reached_through_a_link_is_refused() {
     let d = Dummy::new();
