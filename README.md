@@ -7,6 +7,10 @@
 A free desktop tool that finds the SDKs, package caches and project dependencies your development
 tools leave behind, shows how much space they take, and cleans what you choose.
 
+<p align="center">
+  <img src="docs/demo.gif" alt="Demo with example data: scanning, choosing how much space to free, reviewing and cleaning" width="640">
+</p>
+
 ![All developer files by category, with the package caches open](docs/screenshots/browse.png)
 
 Nothing is chosen for you at the start, and nothing is removed before you have seen it on the
