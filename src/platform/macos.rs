@@ -20,7 +20,7 @@ impl Platform for MacOs {
     const SHOW_LABEL: &str = "Show in Finder";
     const ROOT_NAME: Option<&str> = Some("This Mac");
     const WINDOW_BUTTONS: Option<Point<Pixels>> = Some(point(px(16.), px(15.)));
-    /// There are no downloads for it yet.
+    /// Without a certificate from Apple, macOS would block every new version.
     const CAN_UPDATE: bool = false;
 
     fn home() -> Option<PathBuf> {

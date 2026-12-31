@@ -43,7 +43,17 @@ Windows 11.
 
 This is new. Cleaning only moves things to the Trash and never deletes anything for good, so the space
 is free once you empty it. It leaves alone whatever is in use, synced with a cloud service or outside
-your home folder. Uninstalling SDKs is not available yet. There is no download yet, so build it yourself:
+your home folder. Uninstalling SDKs is not available yet.
+
+1. Download `SDK-Sweep-<version>-arm64.dmg` from the
+   [latest release](https://github.com/alifmufthi91/sdk-sweep/releases/latest). It is for Macs with Apple
+   silicon (M1 or newer).
+2. Open it and drag **SDK Sweep** to **Applications**.
+3. Open SDK Sweep. It isn't signed with a certificate from Apple, so macOS will probably block it at first. If
+   you trust it, choose **Open Anyway** under **System Settings**, **Privacy & Security**.
+
+To update, download the new version and replace the old one. On a Mac with an Intel processor, or if you
+prefer to, build it yourself:
 
 1. Install [Rust](https://rustup.rs) and Apple's command line tools (`xcode-select --install`).
 2. Run `./installer/build-macos.sh`.
